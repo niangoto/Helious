@@ -3998,12 +3998,13 @@
                     }
                     return out;
                 };
-                const evalSig = (p) => {
+                const evalSig = (p, bTh, sTh) => {
+                    bTh = (bTh == null) ? BUY_TH : bTh; sTh = (sTh == null) ? SELL_TH : sTh;
                     const sum = {}, c = {}; for (const m of months) { sum[m] = 0; c[m] = 0; }
                     for (let i = 31; i < n - 1; i++) {
                         const m = monthOf(candles[i].time); if (!(m in sum) || p[i] == null) continue;
                         let v = null;
-                        if (p[i] >= BUY_TH) v = outBuy[i]; else if (p[i] <= SELL_TH) v = outSell[i];
+                        if (p[i] >= bTh) v = outBuy[i]; else if (p[i] < sTh) v = outSell[i];
                         if (v != null) { sum[m] += v; c[m]++; }
                     }
                     return { S: months.map(m => sum[m]), C: months.map(m => c[m]) };
@@ -4014,7 +4015,7 @@
                     prog.textContent = '1) Чувствителност към „поглед назад“: L=' + L + ' (' + (li + 1) + '/' + LS.length + ')…';
                     await yieldUi();
                     R[L] = evalSig(computeModelProbCore(candles, 11, { lookback: L, virtTp: TP, virtSl: SL }));
-                    Dr[L] = evalSig(driftProb(L));
+                    Dr[L] = evalSig(driftProb(L), 50, 50);
                 }
                 const avgOf = (o) => o.S.map((x, k) => o.C[k] ? x / o.C[k] : null);
                 const cellCol = v => v == null ? '#6b7280' : v > 0.05 ? '#4be39a' : v < -0.05 ? '#ff6b8a' : '#c8d0e0';
@@ -4039,7 +4040,7 @@
                 h += '<div style="margin-top:4px"><b>Устойчивост на подредбата на L между съседни месеци (Spearman):</b> ' + rho.map(x => x.toFixed(2)).join(' ') + ' → средно <b style="color:' + (rhoAvg > 0.5 ? '#4be39a' : '#ffb37a') + '">' + rhoAvg.toFixed(2) + '</b> <span style="color:var(--text-dim)">(1 = същият ред, ~0 = случаен)</span></div>';
 
                 // Тест на дрейфа
-                h += '<div style="margin-top:8px">' + tbl('Тест на дрейфа: сигнал само от общия дял печеливши в прозореца (БЕЗ маски)', Dr) + '</div>';
+                h += '<div style="margin-top:8px">' + tbl('Тест на дрейфа: BUY ако общият дял печеливши BUY в прозореца е ≥ 50%, иначе SELL (БЕЗ маски, праг 50 — без праговете от настройките)', Dr) + '</div>';
                 let dm = 0, dd = 0, dn = 0;
                 for (const L of LS) { const a = tot(R[L]), b = tot(Dr[L]); if (a != null && b != null) { dm += a; dd += b; dn++; } }
                 if (dn) h += '<div>Средно по всички L: с маски <b>' + (dm / dn).toFixed(3) + '</b> · без маски (дрейф) <b>' + (dd / dn).toFixed(3) + '</b> ATR/сигнал. <span style="color:var(--text-dim)">Ако са близки, маските не добавят информация — ефектът е режим на пазара.</span></div>';
