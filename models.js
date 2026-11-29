@@ -1267,6 +1267,8 @@ function computeNeuralSeries(candles, opts) {
 //             4=wavelet, 5=average of 0..4
 // Returns an array aligned with `candles` (null for the warm-up window).
 function computeModelProbCore(candles, modelIndex, opts) {
+  // Логистична 3 (11) е временно ПЪЛНО копие на Логистична 2 (8) — за експерименти (старата логика на 11 е изключена).
+  if (modelIndex === 11) modelIndex = 8;
   const n = candles.length;
   if (n < 30) return null;
   const invert = (opts && Array.isArray(opts.invert)) ? opts.invert : [];
@@ -1778,6 +1780,9 @@ if (typeof module !== 'undefined' && module.exports) {
     computeADX,
     signalMask,
     resolveTrade,
+    resolveTradeShort,
+    rsiAt,
+    rollingMean,
     computeModelProbSeries,
     computeNeuralSeries,
     computeModelProbSeriesLive,

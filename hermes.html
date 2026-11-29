@@ -1110,6 +1110,7 @@
             <button class="btn stop" id="btnStop" onclick="stopSimulation()">■ Стоп</button>
             <button class="btn" id="btnSweep" onclick="toggleSweepPick()" title="Анализ на чувствителността: цъкни бутона, после цъкни върху настройка">📈 Чувствителност</button>
             <button class="btn" id="btnOpt" onclick="openOptPanel()" title="Оптимизатор: търси най-добрите настройки (случайно търсене + финo настройване), проверява ги върху отделен тестов период и ги прилага с един клик">🎯 Оптимизатор</button>
+            <button class="btn" id="btnDiag" onclick="openDiagPanel()" style="display:none" title="Диагностика на Логистична 3: колко чувствителна е към „Поглед назад“ по месеци и колко данни има по маска">🔬 Диагностика</button>
             <button class="btn" id="btnCompare" onclick="openCompare()" title="Сравни няколко файла с настройки върху няколко тестови периода">⚖ Сравни</button>
             <label style="display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--text-dim);white-space:nowrap" title="При „Запази“ записва ВТОРИ отделен файл с точните свещи от последната симулация. При „Зареди“ избери двата файла заедно (настройки + данни) — няма да се теглят данни от сървъра.">
                 <input type="checkbox" id="inpSaveData" style="width:auto"> данни
@@ -1189,6 +1190,16 @@
             <div id="sweepFactors" style="display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;font-size:10.5px;margin-top:6px"></div>
             <div id="sweepResults" style="margin-top:6px"></div>
         </div>
+    </div>
+
+    <div id="diagPanel" style="display:none; position:fixed; left:12px; top:60px; width:760px; max-width:96vw; max-height:88vh; overflow:auto; background:#0b0f18; border:1px solid var(--panel-border); border-radius:10px; padding:8px 10px; z-index:9999; box-shadow:0 10px 34px rgba(0,0,0,0.55)">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+            <b style="font-size:12px">🔬 Диагностика на Логистична 3 (= Логистична 2)</b>
+            <span><button class="btn" id="btnDiagRun" onclick="runDiag()" style="padding:2px 8px">▶ Изчисли</button> <button class="btn close" onclick="closeDiagPanel()" style="padding:2px 8px">✕</button></span>
+        </div>
+        <div style="font-size:10.5px;color:var(--text-dim);margin-bottom:6px">Върху свещите от последната симулация. Оценява само СИГНАЛА с виртуални сделки (TP/SL от „Виртуални TP / SL“, до 50 бара, без спред и комисиона); сигнал = Buy % ≥ праг за Buy или ≤ 100 − праг за Sell. Стойност = средна печалба на сигнал в ATR.</div>
+        <div id="diagProgress" style="font-size:10.5px;color:#8fb3ff;margin-bottom:4px"></div>
+        <div id="diagBody" style="font-size:10.5px"></div>
     </div>
 
     <div id="optPanel" style="display:none; position:fixed; left:12px; bottom:12px; width:480px; max-width:96vw; max-height:92vh; overflow:auto; background:#0b0f18; border:1px solid var(--panel-border); border-radius:10px; padding:8px 10px; z-index:9999; box-shadow:0 10px 34px rgba(0,0,0,0.55)">
@@ -1676,8 +1687,9 @@
             // „Аналози“ (9) сам определя TP, SL и времето за затваряне → скриваме ненужните полета/отметки.
             const an = parseInt(mSel.value, 10) === 9;
             const mixed = parseInt(mSel.value, 10) === 10;
-            const log3 = parseInt(mSel.value, 10) === 11;
-            const vb = document.getElementById('virtTpSlBox'); if (vb) vb.style.display = parseInt(mSel.value, 10) === 8 ? '' : 'none';
+            const bd = document.getElementById('btnDiag'); if (bd) bd.style.display = parseInt(mSel.value, 10) === 11 ? '' : 'none';
+            const log3 = false;   // Логистична 3 = копие на Логистична 2 (без EMA/наклон)
+            const vb = document.getElementById('virtTpSlBox'); if (vb) vb.style.display = (parseInt(mSel.value, 10) === 8 || parseInt(mSel.value, 10) === 11) ? '' : 'none';
             const aab = document.getElementById('analogAvgBox'); if (aab) aab.style.display = (mixed || log3) ? '' : 'none';
             const asb = document.getElementById('analogSimpleBox'); if (asb) asb.style.display = mixed ? '' : 'none';
             const hideEl = (el, on) => { if (el) el.style.display = on ? 'none' : ''; };
@@ -3933,6 +3945,177 @@
             if (title) document.getElementById('sweepTitle').textContent = title;
             buildSweepFactors();
         }
+
+        // ── Диагностика на Логистична 3 (= Логистична 2) ─────────────
+        let diagRunning = false;
+        function openDiagPanel() { const p = document.getElementById('diagPanel'); if (p) p.style.display = 'block'; }
+        function closeDiagPanel() { const p = document.getElementById('diagPanel'); if (p) p.style.display = 'none'; }
+        function diagSpearman(a, b) {
+            const rank = v => { const idx = v.map((x, i) => [x, i]).sort((p, q) => p[0] - q[0]); const r = new Array(v.length); idx.forEach((p, k) => r[p[1]] = k); return r; };
+            const ra = rank(a), rb = rank(b), n = a.length;
+            let d2 = 0; for (let i = 0; i < n; i++) d2 += (ra[i] - rb[i]) ** 2;
+            return 1 - 6 * d2 / (n * (n * n - 1));
+        }
+        async function runDiag() {
+            if (diagRunning) return;
+            const candles = lastCandles;
+            const body = document.getElementById('diagBody'), prog = document.getElementById('diagProgress');
+            if (!candles || candles.length < 600) { body.innerHTML = '<span style="color:#ff8a8a">Първо пусни симулация (трябват зареждане на поне ~600 свещи).</span>'; return; }
+            diagRunning = true;
+            const btn = document.getElementById('btnDiagRun'); if (btn) btn.disabled = true;
+            const yieldUi = () => new Promise(r => setTimeout(r, 0));
+            const num = (id, d) => { const v = parseFloat((document.getElementById(id) || {}).value); return v > 0 ? v : d; };
+            const TP = num('inpVirtTp', 1.5), SL = num('inpVirtSl', 1.5), MAXB = 50;
+            const BUY_TH = num('inpBuyTh', 55), SELL_TH = 100 - num('inpSellTh', 55);
+            const curL = Math.max(30, Math.floor(num('inpLookback', 3000)));
+            const LS = [...new Set([200, 300, 500, 750, 1000, 1500, 2000, 3000, curL])].sort((a, b) => a - b);
+            const pad = (v, w) => String(v).padStart(w, ' ');
+            try {
+                const n = candles.length;
+                const atrV = computeATR(candles, 14);
+                const outBuy = new Array(n).fill(null), outSell = new Array(n).fill(null);
+                for (let j = 30; j < n - 1; j++) {
+                    const a = atrV[j] || 1;
+                    const rb = resolveTrade(candles, j, a, TP, SL, MAXB); if (rb) outBuy[j] = rb.win ? TP : -SL;
+                    const rs = resolveTradeShort(candles, j, a, TP, SL, MAXB); if (rs) outSell[j] = rs.win ? TP : -SL;
+                }
+                const monthOf = t => { const d = new Date(t * 1000); return d.getUTCFullYear() * 12 + d.getUTCMonth(); };
+                const lbl = m => Math.floor(m / 12) + '-' + String(m % 12 + 1).padStart(2, '0');
+                const mAll = [...new Set(candles.map(c => monthOf(c.time)))].sort((a, b) => a - b);
+                // пълни месеци: без първия и последния (непълни)
+                const months = mAll.slice(1, -1).slice(-12);
+                if (months.length < 2) { body.innerHTML = '<span style="color:#ff8a8a">Периодът е твърде кратък — трябват поне 2 пълни календарни месеца в заредените свещи.</span>'; return; }
+
+                // 1) чувствителност към L (маска) + тест на дрейфа (само общ дял на печелившите в прозореца, без маски)
+                const resAll = new Array(n).fill(null).map(() => []);
+                for (let j = 30; j < n - 1; j++) { const rr = resolveTrade(candles, j, atrV[j] || 1, TP, SL, MAXB); if (rr) resAll[rr.closeIdx].push(rr.win); }
+                const driftProb = (L) => {
+                    const out = new Array(n).fill(null); const q = []; let tw = 0, tt = 0;
+                    for (let i = 30; i < n; i++) {
+                        for (const w of resAll[i]) { tt++; tw += w; q.push([i, w]); }
+                        while (q.length && q[0][0] < i - (L - 1)) { const [, w] = q.shift(); tt--; tw -= w; }
+                        out[i] = tt ? tw / tt * 100 : 50;
+                    }
+                    return out;
+                };
+                const evalSig = (p) => {
+                    const sum = {}, c = {}; for (const m of months) { sum[m] = 0; c[m] = 0; }
+                    for (let i = 31; i < n - 1; i++) {
+                        const m = monthOf(candles[i].time); if (!(m in sum) || p[i] == null) continue;
+                        let v = null;
+                        if (p[i] >= BUY_TH) v = outBuy[i]; else if (p[i] <= SELL_TH) v = outSell[i];
+                        if (v != null) { sum[m] += v; c[m]++; }
+                    }
+                    return { S: months.map(m => sum[m]), C: months.map(m => c[m]) };
+                };
+                const R = {}, Dr = {};
+                for (let li = 0; li < LS.length; li++) {
+                    const L = LS[li];
+                    prog.textContent = '1) Чувствителност към „поглед назад“: L=' + L + ' (' + (li + 1) + '/' + LS.length + ')…';
+                    await yieldUi();
+                    R[L] = evalSig(computeModelProbCore(candles, 11, { lookback: L, virtTp: TP, virtSl: SL }));
+                    Dr[L] = evalSig(driftProb(L));
+                }
+                const avgOf = (o) => o.S.map((x, k) => o.C[k] ? x / o.C[k] : null);
+                const cellCol = v => v == null ? '#6b7280' : v > 0.05 ? '#4be39a' : v < -0.05 ? '#ff6b8a' : '#c8d0e0';
+                const fmt = v => v == null ? '—' : v.toFixed(3);
+                const tot = (o) => { let s = 0, c = 0; o.S.forEach((x, k) => { s += x; c += o.C[k]; }); return c ? s / c : null; };
+                const tbl = (title, DD) => {
+                    let t = '<b>' + title + '</b><div style="overflow:auto"><table style="border-collapse:collapse;font-family:monospace;font-size:10.5px"><tr><th style="text-align:right;padding:1px 6px">L</th>' + months.map(m => '<th style="padding:1px 6px">' + lbl(m) + '</th>').join('') + '<th style="padding:1px 6px">общо</th></tr>';
+                    for (const L of LS) {
+                        const av = avgOf(DD[L]), tv = tot(DD[L]);
+                        t += '<tr><td style="text-align:right;padding:1px 6px;color:#8fb3ff">' + L + (L === curL ? '*' : '') + '</td>' + av.map((v, k) => '<td style="text-align:right;padding:1px 6px;color:' + cellCol(v) + '" title="' + DD[L].C[k] + ' сигнала">' + fmt(v) + (DD[L].C[k] ? '<span style="color:#6b7280;font-size:9px"> ' + DD[L].C[k] + '</span>' : '') + '</td>').join('') + '<td style="text-align:right;padding:1px 6px;font-weight:700;color:' + cellCol(tv) + '">' + fmt(tv) + '</td></tr>';
+                    }
+                    return t + '</table></div>';
+                };
+                const per = {}; for (const L of LS) per[L] = avgOf(R[L]).map(v => v == null ? 0 : v);
+                let h = tbl('1) С маски (Логистична): средна печалба на сигнал (ATR) по месец и „поглед назад“ L', R);
+                h += '<div style="color:var(--text-dim)">* = текущият „Поглед назад“. — = месец без сигнали; в сиво е броят сигнали.</div>';
+                const best = months.map((m, k) => { let bl = LS[0]; for (const L of LS) if (per[L][k] > per[bl][k]) bl = L; return bl; });
+                h += '<div style="margin-top:4px"><b>Най-добро L по месец:</b> ' + months.map((m, k) => lbl(m) + ': <span style="color:#ffd166">' + best[k] + '</span>').join(' · ') + '</div>';
+                const rho = [];
+                for (let k = 1; k < months.length; k++) rho.push(diagSpearman(LS.map(L => per[L][k - 1]), LS.map(L => per[L][k])));
+                const rhoAvg = rho.reduce((a, b) => a + b, 0) / rho.length;
+                h += '<div style="margin-top:4px"><b>Устойчивост на подредбата на L между съседни месеци (Spearman):</b> ' + rho.map(x => x.toFixed(2)).join(' ') + ' → средно <b style="color:' + (rhoAvg > 0.5 ? '#4be39a' : '#ffb37a') + '">' + rhoAvg.toFixed(2) + '</b> <span style="color:var(--text-dim)">(1 = същият ред, ~0 = случаен)</span></div>';
+
+                // Тест на дрейфа
+                h += '<div style="margin-top:8px">' + tbl('Тест на дрейфа: сигнал само от общия дял печеливши в прозореца (БЕЗ маски)', Dr) + '</div>';
+                let dm = 0, dd = 0, dn = 0;
+                for (const L of LS) { const a = tot(R[L]), b = tot(Dr[L]); if (a != null && b != null) { dm += a; dd += b; dn++; } }
+                if (dn) h += '<div>Средно по всички L: с маски <b>' + (dm / dn).toFixed(3) + '</b> · без маски (дрейф) <b>' + (dd / dn).toFixed(3) + '</b> ATR/сигнал. <span style="color:var(--text-dim)">Ако са близки, маските не добавят информация — ефектът е режим на пазара.</span></div>';
+
+                // 3) Walk-forward: L се избира по предходните W месеца (обединено), измерва се следващият месец
+                const Wm = Math.min(3, months.length - 1);
+                h += '<div style="margin-top:8px"><b>3) Walk-forward на L</b> <span style="color:var(--text-dim)">(L се избира по най-добрата средна печалба в предходните ' + Wm + ' мес., после се измерва следващия; сравнява се със средното за всички L и с текущото L)</span></div>';
+                h += '<table style="border-collapse:collapse;font-family:monospace;font-size:10.5px"><tr><th style="padding:1px 6px">месец</th><th style="padding:1px 6px">избрано L</th><th style="padding:1px 6px">резултат</th><th style="padding:1px 6px">средно всички L</th><th style="padding:1px 6px">текущо L*</th></tr>';
+                let wfS = 0, wfC = 0, allS = 0, allC = 0, curS = 0, curC = 0, wins = 0, nwf = 0;
+                for (let k = Wm; k < months.length; k++) {
+                    let bl = null, bv = -Infinity;
+                    for (const L of LS) {
+                        let s2 = 0, c2 = 0; for (let q = k - Wm; q < k; q++) { s2 += R[L].S[q]; c2 += R[L].C[q]; }
+                        if (c2 >= 20 && s2 / c2 > bv) { bv = s2 / c2; bl = L; }
+                    }
+                    if (bl == null) continue;
+                    const r1 = R[bl].C[k] ? R[bl].S[k] / R[bl].C[k] : null;
+                    let aS = 0, aC = 0; for (const L of LS) { aS += R[L].S[k]; aC += R[L].C[k]; }
+                    const aAvg = aC ? aS / aC : null;
+                    const cv = R[curL].C[k] ? R[curL].S[k] / R[curL].C[k] : null;
+                    if (r1 != null) { wfS += R[bl].S[k]; wfC += R[bl].C[k]; nwf++; if (aAvg != null && r1 > aAvg) wins++; }
+                    allS += aS; allC += aC; curS += R[curL].S[k]; curC += R[curL].C[k];
+                    const td = 'style="padding:1px 6px;text-align:right;color:';
+                    h += '<tr><td ' + td + '#c8d0e0">' + lbl(months[k]) + '</td><td ' + td + '#ffd166">' + bl + '</td><td ' + td + cellCol(r1) + '">' + fmt(r1) + '</td><td ' + td + cellCol(aAvg) + '">' + fmt(aAvg) + '</td><td ' + td + cellCol(cv) + '">' + fmt(cv) + '</td></tr>';
+                }
+                const wfAvg = wfC ? wfS / wfC : null, allAvg = allC ? allS / allC : null, curAvg = curC ? curS / curC : null;
+                h += '<tr style="font-weight:700"><td style="padding:1px 6px;text-align:right">общо</td><td></td><td style="padding:1px 6px;text-align:right;color:' + cellCol(wfAvg) + '">' + fmt(wfAvg) + '</td><td style="padding:1px 6px;text-align:right;color:' + cellCol(allAvg) + '">' + fmt(allAvg) + '</td><td style="padding:1px 6px;text-align:right;color:' + cellCol(curAvg) + '">' + fmt(curAvg) + '</td></tr></table>';
+                h += '<div>Избраното по историята L бие средното за всички L в <b>' + wins + ' от ' + nwf + '</b> месеца (случайно ≈ ' + (nwf / 2).toFixed(1) + '). <span style="color:var(--text-dim)">Ако резултатът „общо“ не е по-добър от „средно всички L“, подборът на L по миналото няма стойност.</span></div>';
+
+                // 2) статистика на маските
+                const prices = candles.map(c => c.close);
+                const rsiV = computeRSI(candles, 14), ema20 = computeEMA(prices, 20), ema50 = computeEMA(prices, 50), ema200 = computeEMA(prices, 200);
+                const macd = computeMACD(prices), adxR = computeADX(candles, 14);
+                const volV = candles.map(c => c.volume || 0);
+                h += '<div style="margin-top:8px"><b>2) Статистика на маските (виртуални BUY, прозорец L)</b></div><table style="border-collapse:collapse;font-family:monospace;font-size:10.5px"><tr><th style="padding:1px 6px;text-align:right">L</th><th style="padding:1px 6px">маски в прозореца</th><th style="padding:1px 6px">сделки/маска (медиана)</th><th style="padding:1px 6px">% бара с маска &lt;30 сделки</th><th style="padding:1px 6px">% бара без маска</th><th style="padding:1px 6px">% „значими“ (z&gt;2)</th></tr>';
+                for (let li = 0; li < LS.length; li++) {
+                    const L = LS[li];
+                    prog.textContent = '2) Статистика на маските: L=' + L + ' (' + (li + 1) + '/' + LS.length + ')…';
+                    await yieldUi();
+                    const meanAtr = rollingMean(atrV, L), meanVol = rollingMean(volV, L);
+                    const masks = new Array(n).fill(-1);
+                    for (let j = 30; j < n; j++) masks[j] = signalMask(j, rsiAt(rsiV, j, 14), ema20[j], ema50[j], ema200[j], macd.macdLine[j], macd.signal[j], macd.histogram[j], atrV[j], adxR.adx[j], volV[j], meanAtr[j], meanVol[j]);
+                    const resAt = new Array(n).fill(null).map(() => []);
+                    for (let j = 30; j < n - 1; j++) { const rr = resolveTrade(candles, j, atrV[j] || 1, TP, SL, MAXB); if (rr) resAt[rr.closeIdx].push([masks[j], rr.win]); }
+                    const combos = new Map(); let tw = 0, tt = 0; const q = [];
+                    let samples = 0, mcount = 0, medSum = 0, lowShare = 0, noneShare = 0, sigShare = 0, sigDen = 0;
+                    for (let i = 30; i < n; i++) {
+                        for (const [mk, w] of resAt[i]) { tt++; tw += w; const c = combos.get(mk) || { t: 0, w: 0 }; c.t++; c.w += w; combos.set(mk, c); q.push([i, mk, w]); }
+                        while (q.length && q[0][0] < i - (L - 1)) { const [, mk, w] = q.shift(); tt--; tw -= w; const c = combos.get(mk); c.t--; c.w -= w; if (c.t <= 0) combos.delete(mk); }
+                        if (i >= L + 30 && (i - L) % 250 === 0) {
+                            samples++;
+                            const ts = [...combos.values()].map(c => c.t).sort((a, b) => a - b);
+                            mcount += ts.length; medSum += ts[Math.floor(ts.length / 2)] || 0;
+                            const c = combos.get(masks[i]);
+                            if (!c) noneShare++; else if (c.t < 30) lowShare++;
+                            const base = tt ? tw / tt : 0.5;
+                            for (const cc of combos.values()) if (cc.t >= 30) { sigDen++; if (Math.abs(cc.w / cc.t - base) / Math.sqrt(base * (1 - base) / cc.t) > 2) sigShare++; }
+                        }
+                    }
+                    const td = 'style="padding:1px 6px;text-align:right"';
+                    h += samples
+                        ? '<tr><td ' + td + ' ><span style="color:#8fb3ff">' + L + (L === curL ? '*' : '') + '</span></td><td ' + td + '>' + (mcount / samples).toFixed(0) + '</td><td ' + td + '>' + (medSum / samples).toFixed(1) + '</td><td ' + td + '>' + (lowShare / samples * 100).toFixed(0) + '%</td><td ' + td + '>' + (noneShare / samples * 100).toFixed(0) + '%</td><td ' + td + '>' + (sigDen ? (sigShare / sigDen * 100).toFixed(0) + '%' : '—') + '</td></tr>'
+                        : '<tr><td ' + td + '>' + L + '</td><td colspan="5" style="color:var(--text-dim)">малко данни</td></tr>';
+                    await yieldUi();
+                }
+                h += '</table><div style="color:var(--text-dim)">При чист шум се очакват ~5% „значими“ маски. Над това може да е информация, но и припокриване на сделките (не са независими) — само по него не се прави извод. Малко сделки на маска = шумен сигнал.</div>';
+                body.innerHTML = h;
+                prog.textContent = 'Готово: ' + n + ' свещи, ' + months.length + ' месеца, TP/SL ' + TP + '/' + SL + ' ATR.';
+            } catch (e) {
+                body.innerHTML = '<span style="color:#ff8a8a">Грешка: ' + (e && e.message || e) + '</span>';
+            } finally {
+                diagRunning = false;
+                if (btn) btn.disabled = false;
+            }
+        }
+
         function closeSweepPanel() {
             sweepCancel = true;
             sweepPaused = false;
@@ -5431,7 +5614,7 @@
                 if (cmp.stop) return null;
                 const startIdx0 = candles.findIndex(c => c.time >= fromS);
                 if (startIdx0 < 0 || candles.length - startIdx0 < 30) throw new Error('Периодът покрива под 30 свещи');
-                const pkey = ckey + '|' + model + '|' + P.lookback + '|' + ((model === 8) ? ('v' + (P.virtTp || 1.5) + '/' + (P.virtSl || 1.5)) : (model === 10 || model === 11) ? virtTpSl(P).tpMult + '/a' + virtTpSl(P).analogAvg + (P.analogSimple ? 's' : '') + '/' + virtTpSl(P).slMult + '/h' + virtTpSl(P).holdBars : (model === 9 ? 'h' + virtTpSl(P).holdBars + (P.analogSimple ? 's' : '') : '')) + '|' + invert.join('') + '|' + '|' + (P.strictWindow ? 's' + startIdx0 : 'n');
+                const pkey = ckey + '|' + model + '|' + P.lookback + '|' + ((model === 8 || model === 11) ? ('v' + (P.virtTp || 1.5) + '/' + (P.virtSl || 1.5)) : (model === 10) ? virtTpSl(P).tpMult + '/a' + virtTpSl(P).analogAvg + (P.analogSimple ? 's' : '') + '/' + virtTpSl(P).slMult + '/h' + virtTpSl(P).holdBars : (model === 9 ? 'h' + virtTpSl(P).holdBars + (P.analogSimple ? 's' : '') : '')) + '|' + invert.join('') + '|' + '|' + (P.strictWindow ? 's' + startIdx0 : 'n');
                 let probs = cmp.probsCache.get(pkey);
                 if (!probs) {
                     row.stage = 'изчисляване на вероятностите...'; cmpRenderTable();
