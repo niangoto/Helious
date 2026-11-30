@@ -3586,9 +3586,10 @@
         }
         async function runNeuralSelfLearning(candles, interval, P, fromIdx, hybrid) {
             const sym = currentSymbol;
-            const brain = await nnLoadBrain(sym, interval);
+            // Всяко пускане учи отначало: от файла се взимат само настройките, снимки/дневник не се ползват.
+            const brain = nnPrepareBrain(null, P.nnMode, sym, interval);
             let head = '', planHtml = '', live = '';
-            const memTxt = (b) => b ? ('Памет: поколение <b>' + (b.gen || 0) + '</b> · ' + (b.snapshots || []).length + ' обучени мрежи · ' + nnCfgTxt(b.cfg)) : 'Памет: <b>нова</b> (още няма запазено обучение за ' + sym + ' ' + interval + ')';
+            const memTxt = (b) => 'Обучението започва отначало при всяко пускане (в базата се пазят само настройките).';
             const render = () => nnPanel('<b>🧠 Невронна мрежа — самообучение</b><br>' + head + planHtml + (live ? '<br>' + live : ''));
             head = 'Симулацията започва на <b>' + nnFmtT(candles[Math.min(candles.length - 1, fromIdx)].time) + '</b>. ';
             const res = await nnWalkForward(candles, fromIdx, {
@@ -3624,7 +3625,7 @@
                 nnBrainCache[sym + '|' + interval] = res.brain;
                 try {
                     const r = await fetch('/api/nn/brain', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ symbol: sym, interval, brain: res.brain }) }).then(x => x.json());
-                    live += '<br>' + (r && r.ok ? '💾 Паметта е запазена в <code>' + r.file + '</code> (' + Math.round(r.bytes / 1024) + ' KB) — готова за git.' : '⚠ Паметта НЕ е запазена: ' + ((r && r.error) || 'грешка'));
+                    live += '<br>' + (r && r.ok ? '💾 Настройките са запазени в <code>' + r.file + '</code> (' + Math.round(r.bytes / 1024) + ' KB).' : '⚠ Паметта НЕ е запазена: ' + ((r && r.error) || 'грешка'));
                 } catch (e) { live += '<br>⚠ Паметта НЕ е запазена: ' + e.message; }
             }
             const last = inf.lastSnap;

@@ -305,7 +305,7 @@
                     <label class="f" title="Монте Карло учи реалния резултат на въображаеми позиции; TD учи стойност на състоянието">Учене<select id="inpNnMode"><option value="mc">Монте Карло</option><option value="td">TD</option></select></label>
                     <label class="f" title="Колко свещи от MT5 се ползват за учене">История за учене (бара)<input id="inpNnTrainBars" type="number" value="8000" min="1000" max="30000" step="500"></label>
                     <label class="f" title="Колко бара след последното обучение мрежата се преобучава сама">Преобучение на всеки (бара)<input id="inpNnEvery" type="number" value="1000" min="100" max="20000" step="100"></label>
-                    <div style="grid-column:1/-1;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn" type="button" onclick="loadNnSettings(true)">↧ Настройки от паметта (HERMES)</button><span class="note" id="nnNote" style="color:var(--text-dim)">Мрежата учи сама върху свещите от MT5, запазва паметта в brain/nn/ (git) и започва със знанията от HERMES, ако има такива за символа и интервала.</span></div>
+                    <div style="grid-column:1/-1;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn" type="button" onclick="loadNnSettings(true)">↧ Настройки от паметта (HERMES)</button><span class="note" id="nnNote" style="color:var(--text-dim)">Мрежата учи отначало върху свещите от MT5 при всяко пускане на сесия и я пази само за текущата сесия; запазват се единствено настройките (brain/nn/).</span></div>
                 </div>
                 <div class="contra" id="contraBox">
                     <label><input type="checkbox" id="c0"> Историческа</label>

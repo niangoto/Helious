@@ -18,7 +18,8 @@ function fileFor(symbol, interval) {
 function load(symbol, interval) {
   const f = fileFor(symbol, interval);
   if (!f) throw new Error('Невалиден символ/интервал');
-  try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return null; }
+  // Стари данни от обучението (снимки/дневник) не се ползват — всяко пускане учи отначало. Връща се само „settings“.
+  try { const j = JSON.parse(fs.readFileSync(f, 'utf8')); return { version: 1, symbol: j.symbol, interval: j.interval, settings: j.settings || {}, snapshots: [], log: [], gen: 0 }; } catch (e) { return null; }
 }
 
 let gitTimer = null;
@@ -39,35 +40,22 @@ function scheduleGit(msg) {
 function save(symbol, interval, brain) {
   const f = fileFor(symbol, interval);
   if (!f) throw new Error('Невалиден символ/интервал');
-  if (!brain || typeof brain !== 'object' || !Array.isArray(brain.snapshots)) throw new Error('Невалидна памет');
+  if (!brain || typeof brain !== 'object') throw new Error('Невалидна памет');
   brain.symbol = String(symbol).toUpperCase(); brain.interval = String(interval);
-  // Сливане със записаното (Hermes и HEROS пишат в един файл): обединяват се снимките и дневникът; настройките/конфигурацията са от новия запис.
+  // Пази се само настройките (по източник hermes/heros — взема се по-новата); без снимки на мрежи и дневник.
   const cur = load(symbol, interval);
-  if (cur && Array.isArray(cur.snapshots)) {
-    const seen = new Set(brain.snapshots.map(x => x.at));
-    for (const x of cur.snapshots) if (!seen.has(x.at)) brain.snapshots.push(x);
-    brain.snapshots.sort((a, b) => a.trainedTo - b.trainedTo);
-    while (brain.snapshots.length > 14) brain.snapshots.shift();
-    const ls = new Set((brain.log || []).map(x => x.at)); brain.log = brain.log || [];
-    for (const x of (cur.log || [])) if (!ls.has(x.at)) brain.log.push(x);
-    brain.log.sort((a, b) => String(a.at).localeCompare(String(b.at)));
-    while (brain.log.length > 60) brain.log.shift();
-    brain.gen = Math.max(brain.gen || 0, cur.gen || 0);
-    if (cur.settings) {   // настройки по източник (hermes/heros) — взема се по-новата
-      brain.settings = brain.settings || {};
-      for (const k of Object.keys(cur.settings)) {
-        const a = brain.settings[k], b = cur.settings[k];
-        if (!a || String((b && (b.savedAt || b.at)) || '') > String((a && (a.savedAt || a.at)) || '')) brain.settings[k] = b;
-      }
-    }
+  const settings = Object.assign({}, cur && cur.settings || {});
+  for (const k of Object.keys(brain.settings || {})) {
+    const a = settings[k], b = brain.settings[k];
+    if (!a || String((b && (b.savedAt || b.at)) || '') >= String((a && (a.savedAt || a.at)) || '')) settings[k] = b;
   }
-  brain.updatedAt = new Date().toISOString();
+  brain = { version: 1, symbol: brain.symbol, interval: brain.interval, updatedAt: brain.updatedAt, settings };
   const txt = JSON.stringify(brain);
   if (txt.length > MAX_BYTES) throw new Error('Паметта е твърде голяма');
   fs.mkdirSync(DIR, { recursive: true });
   fs.writeFileSync(f + '.tmp', txt);
   fs.renameSync(f + '.tmp', f);
-  scheduleGit('Памет на невронната мрежа: ' + brain.symbol + ' ' + brain.interval + ' (поколение ' + (brain.gen || 0) + ')');
+  scheduleGit('Памет на невронната мрежа: ' + brain.symbol + ' ' + brain.interval + ' ');
   return { bytes: txt.length, file: path.relative(__dirname, f) };
 }
 
