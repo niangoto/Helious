@@ -962,23 +962,45 @@ function createAnalogKnn(candles, c, H, lb, K) {
 }
 
 
-// ── Модел 12: Невронна мрежа (само HERMES) ──────────────────────
-// Без настройки. Обучава се ВЕДНЪЖ върху свещите ПРЕДИ избрания период (бар < trainEnd):
-//  • за всяка минала свещ записва 14 показателя (стандартизирани);
-//  • симулира въображаеми позиции — BUY и SELL с няколко (TP,SL) варианта (в ATR) до H бара —
-//    и записва резултата на всеки вариант (в ATR; SL при двойно засягане);
-//  • MLP (14→32→16→V, tanh, Adam) учи очаквания резултат на всеки вариант.
-// Последните ~20% от обучението са валидация: избира се праг на очакваната печалба, който дава
-// положителен реален резултат; ако такъв няма → моделът няма предимство и НЕ отваря позиции.
-// Сега (за бар ≥ trainEnd): избира варианта с най-висока очаквана печалба; ако е под прага или
-// текущата ситуация няма аналог в обучението (разстояние до най-близките примери > 90-ия
-// персентил от валидацията) → plan = null (Hermes не отваря).
-const NN_H = 50;   // хоризонт на въображаемите позиции за разпознаване на шанса
-const NN_VARIANTS = (() => {
-  const v = [];
-  for (const dir of ['BUY', 'SELL']) for (const [tp, sl] of [[1, 1], [2, 1], [1.5, 1.5], [3, 1.5], [2, 2], [4, 2]]) v.push({ dir, tp, sl, hold: NN_H });
+// ── Модел 12: Невронна мрежа — САМООБУЧАВАЩА СЕ, с памет (само HERMES) ─────
+// Учи се от историческите свещи ПРЕДИ периода и продължава да се учи „ходом напред“ (walk-forward):
+// на всеки `every` бара вътре в симулацията се преобучава само с данни, известни до този бар.
+//  • Алгоритъмът сам се променя: всяко обучение тества настоящата конфигурация (размер на мрежата, скорост на
+//    учене, регуларизация, време на задържане, мрежа от TP/SL) и няколко нейни МУТАЦИИ върху едни и същи
+//    данни; печели тази с най-добро реално предимство върху тестова част, невиждана при обучението.
+//  • Паметта (brain) е JSON обект: текуща конфигурация, снимки на обучените мрежи (тегла + нормализация +
+//    праг; всяка е „обучена до“ дадено време и се ползва САМО за периоди след него — без поглед в бъдещето)
+//    и дневник на поколенията. HERMES я пази на сървъра (папка brain/), откъдето отива и в git.
+const NN_GRIDS = [
+  [[1, 1], [2, 1], [1.5, 1.5], [3, 1.5], [2, 2], [4, 2]],
+  [[0.7, 0.7], [1, 0.7], [1, 1], [1.5, 1], [1.5, 1.5], [2, 1.5]],
+  [[1.5, 1.5], [3, 1.5], [3, 3], [4, 2], [5, 2.5], [6, 3]]
+];
+const NN_HOLD_OPTS = [20, 30, 50, 75, 100];
+const NN_MAXH = 100;     // най-дълъг хоризонт на въображаемите позиции (и ембарго между частите)
+const NN_D = 14;
+const NN_DEFAULT_CFG = { H1: 32, H2: 16, lr: 0.003, l2: 1e-4, maxEp: 40, hold: 50, grid: 0, mode: 'mc', gamma: 0.95 };
+const NN_TD_GAMMAS = [0.8, 0.9, 0.95, 0.98];
+const NN_TD_ROUNDS = 6;
+const NN_MAX_TRAIN_BARS = 50000;
+const NN_MAX_SNAPSHOTS = 14;
+
+function nnVariants(cfg) {
+  const g = NN_GRIDS[cfg.grid] || NN_GRIDS[0], v = [];
+  for (const dir of ['BUY', 'SELL']) for (const [tp, sl] of g) v.push({ dir, tp, sl, hold: cfg.hold });
   return v;
-})();
+}
+
+function nnContext(candles) {
+  const prices = candles.map(c => c.close);
+  const c = {
+    rsiV: computeRSI(candles, 14), ema20: computeEMA(prices, 20), ema50: computeEMA(prices, 50), ema200: computeEMA(prices, 200),
+    macd: computeMACD(prices), atrV: computeATR(candles, 14), adxR: computeADX(candles, 14),
+    volV: candles.map(x => x.volume || 0)
+  };
+  c.meanAtrV = rollingMean(c.atrV, 2000); c.meanVolV = rollingMean(c.volV, 2000);
+  return c;
+}
 
 function nnFeatures(candles, c, j) {
   const atr = c.atrV[j] || 1, cl = candles[j].close;
@@ -1001,11 +1023,12 @@ function nnFeatures(candles, c, j) {
   ];
 }
 
-function nnOutcomes(candles, atrV, j) {
+// Резултат (в ATR) на всеки вариант за въображаема позиция, отворена на close[j] (SL при двойно засягане).
+function nnOutcomes(candles, atrV, j, variants) {
   const atr = atrV[j] || 1, entry = candles[j].close;
-  const out = new Float64Array(NN_VARIANTS.length);
-  for (let v = 0; v < NN_VARIANTS.length; v++) {
-    const { dir, tp, sl, hold } = NN_VARIANTS[v];
+  const out = new Float64Array(variants.length);
+  for (let v = 0; v < variants.length; v++) {
+    const { dir, tp, sl, hold } = variants[v];
     const buy = dir === 'BUY';
     const tpP = buy ? entry + tp * atr : entry - tp * atr, slP = buy ? entry - sl * atr : entry + sl * atr;
     let r = null;
@@ -1022,49 +1045,51 @@ function nnOutcomes(candles, atrV, j) {
   return out;
 }
 
-function nnTrain(Xn, Y, nTr, D, V, seed0, H1, H2, maxEp) {
-  // MLP
-  let seed = seed0;
+function nnFwd(sizes, W, B, x, acts) {
+  let a = x;
+  const L = sizes.length - 1;
+  for (let l = 0; l < L; l++) {
+    const ni = sizes[l], no = sizes[l + 1], o = new Float64Array(no), w = W[l];
+    for (let j = 0; j < no; j++) { let t = B[l][j]; for (let i = 0; i < ni; i++) t += w[j * ni + i] * a[i]; o[j] = l < L - 1 ? Math.tanh(t) : t; }
+    if (acts) acts.push(o);
+    a = o;
+  }
+  return a;
+}
+
+// Обучение на MLP (tanh, Adam). trIdx/vaIdx — индекси на примери; ранно спиране по MSE на vaIdx.
+async function nnTrain(Xn, Y, trIdx, vaIdx, V, seed0, cfg, yieldFn, init) {
+  let seed = seed0 >>> 0;
   const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
   const gauss = () => { let u = 0; for (let k = 0; k < 6; k++) u += rnd(); return (u - 3) * 1.4142; };
-  const sizes = [D, H1 || 32, H2 || 16, V];
+  const sizes = [NN_D, cfg.H1, cfg.H2, V];
   const W = [], B = [];
   for (let l = 0; l < 3; l++) {
     const w = new Float64Array(sizes[l] * sizes[l + 1]), sc = Math.sqrt(1 / sizes[l]);
     for (let k = 0; k < w.length; k++) w[k] = gauss() * sc;
     W.push(w); B.push(new Float64Array(sizes[l + 1]));
   }
-  const fwd = (x, acts) => {
-    let a = x;
-    for (let l = 0; l < 3; l++) {
-      const ni = sizes[l], no = sizes[l + 1], o = new Float64Array(no), w = W[l];
-      for (let j = 0; j < no; j++) { let t = B[l][j]; for (let i = 0; i < ni; i++) t += w[j * ni + i] * a[i]; o[j] = l < 2 ? Math.tanh(t) : t; }
-      if (acts) acts.push(o);
-      a = o;
-    }
-    return a;
-  };
+  if (init) for (let l = 0; l < 3; l++) { W[l].set(init.W[l]); B[l].set(init.B[l]); }
   const mW = W.map(w => new Float64Array(w.length)), vW = W.map(w => new Float64Array(w.length));
   const mB = B.map(b => new Float64Array(b.length)), vB = B.map(b => new Float64Array(b.length));
-  let step = 0;
   const gW = W.map(w => new Float64Array(w.length)), gB = B.map(b => new Float64Array(b.length));
   const valMSE = () => {
     let e = 0, m = 0;
-    for (let i = nTr; i < Xn.length; i++) { const o = fwd(Xn[i]); for (let v = 0; v < V; v++) { e += (o[v] - Y[i][v]) ** 2; m++; } }
+    for (const i of vaIdx) { const o = nnFwd(sizes, W, B, Xn[i]); for (let v = 0; v < V; v++) { e += (o[v] - Y[i][v]) ** 2; m++; } }
     return e / Math.max(1, m);
   };
   const snap = () => ({ W: W.map(w => w.slice()), B: B.map(b => b.slice()) });
-  const restore = (s) => { for (let l = 0; l < 3; l++) { W[l].set(s.W[l]); B[l].set(s.B[l]); } };
-  let best = Infinity, bestSnap = snap(), bad = 0;
-  const order = Array.from({ length: nTr }, (_, i) => i);
-  const BS = 64, LR = 0.003, L2 = 1e-4;
-  for (let ep = 0; ep < (maxEp || 60) && bad < 6; ep++) {
+  let best = Infinity, bestSnap = snap(), bad = 0, step = 0, epochs = 0;
+  const order = trIdx.slice();
+  const BS = 64, LR = cfg.lr, L2 = cfg.l2;
+  for (let ep = 0; ep < cfg.maxEp && bad < 5; ep++) {
+    epochs++;
     for (let i = order.length - 1; i > 0; i--) { const k = Math.floor(rnd() * (i + 1)); const t = order[i]; order[i] = order[k]; order[k] = t; }
-    for (let b0 = 0; b0 < nTr; b0 += BS) {
+    for (let b0 = 0; b0 < order.length; b0 += BS) {
       for (let l = 0; l < 3; l++) { gW[l].fill(0); gB[l].fill(0); }
-      const bn = Math.min(BS, nTr - b0);
+      const bn = Math.min(BS, order.length - b0);
       for (let q = 0; q < bn; q++) {
-        const i = order[b0 + q], acts = [], x = Xn[i], out = fwd(x, acts);
+        const i = order[b0 + q], acts = [], x = Xn[i], out = nnFwd(sizes, W, B, x, acts);
         let d = new Float64Array(V);
         for (let v = 0; v < V; v++) d[v] = 2 * (out[v] - Y[i][v]) / V;
         for (let l = 2; l >= 0; l--) {
@@ -1090,172 +1115,261 @@ function nnTrain(Xn, Y, nTr, D, V, seed0, H1, H2, maxEp) {
     }
     const e = valMSE();
     if (e < best - 1e-5) { best = e; bestSnap = snap(); bad = 0; } else bad++;
+    if (yieldFn) await yieldFn();
   }
-  restore(bestSnap);
-  return (x, wantHid) => { if (!wantHid) return fwd(x); const a = []; const o = fwd(x, a); return { o, h: a[1] }; };
+  for (let l = 0; l < 3; l++) { W[l].set(bestSnap.W[l]); B[l].set(bestSnap.B[l]); }
+  const r5 = (a) => Array.from(a, v => Math.round(v * 1e5) / 1e5);
+  return { sizes, W, B, epochs, valMSE: best, exportNet: () => ({ sizes, W: W.map(r5), B: B.map(r5) }) };
 }
 
-const NN_LEV = [0.4, 0.6, 0.8, 1, 1.3, 1.6, 2, 2.5, 3, 4, 5];   // нива на TP/SL (ATR), които моделът тества сам
-const NN_HOLDS = [6, 12, 20, 30, 50, 75, 100];
-const NN_HMAX = 100;
-
-// За една свещ: първия бар, в който цената достига всяко ниво нагоре/надолу, и доходността при всяко време.
-function nnPath(candles, atrV, j) {
-  const L = NN_LEV.length, atr = atrV[j] || 1, entry = candles[j].close;
-  const up = new Int16Array(L).fill(9999), dn = new Int16Array(L).fill(9999);
-  let mx = -Infinity, mn = Infinity;
-  for (let k = 1; k <= NN_HMAX; k++) {
-    const cd = candles[j + k];
-    if (cd.high > mx) mx = cd.high;
-    if (cd.low < mn) mn = cd.low;
-    const u = (mx - entry) / atr, d = (entry - mn) / atr;
-    for (let l = 0; l < L; l++) {
-      if (up[l] === 9999 && u >= NN_LEV[l]) up[l] = k;
-      if (dn[l] === 9999 && d >= NN_LEV[l]) dn[l] = k;
-    }
-  }
-  const ret = new Float64Array(NN_HOLDS.length);
-  for (let h = 0; h < NN_HOLDS.length; h++) ret[h] = (candles[j + NN_HOLDS[h]].close - entry) / atr;
-  return { up, dn, ret };
-}
-// Резултат (в ATR) на позиция dir (1=BUY,0=SELL) с TP ниво a, SL ниво b, време h. SL е първи при равенство.
-function nnOutcome(P, dir, a, b, h) {
-  const hold = NN_HOLDS[h], tp = NN_LEV[a], sl = NN_LEV[b];
-  const tpT = dir ? P.up[a] : P.dn[a], slT = dir ? P.dn[b] : P.up[b];
-  const t1 = tpT <= hold, t2 = slT <= hold;
-  if (t2 && (!t1 || slT <= tpT)) return -sl;
-  if (t1) return tp;
-  const m = dir ? P.ret[h] : -P.ret[h];
-  return Math.max(-sl, Math.min(tp, m));
+function nnMutateCfg(cfg, seed) {
+  let s = seed >>> 0;
+  const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+  const c = Object.assign({}, cfg);
+  const step = (arr, v) => { let i = arr.indexOf(v); if (i < 0) i = 2; i = Math.max(0, Math.min(arr.length - 1, i + (rnd() < 0.5 ? -1 : 1))); return arr[i]; };
+  const ops = [
+    () => { c.H1 = step([16, 24, 32, 48, 64], c.H1); },
+    () => { c.H2 = step([8, 16, 24, 32], c.H2); },
+    () => { c.lr = Math.max(0.0005, Math.min(0.01, c.lr * (rnd() < 0.5 ? 0.5 : 2))); },
+    () => { c.l2 = Math.max(1e-5, Math.min(1e-2, c.l2 * (rnd() < 0.5 ? 0.3 : 3))); },
+    () => { c.hold = step(NN_HOLD_OPTS, c.hold); },
+    () => { c.grid = (c.grid + 1 + Math.floor(rnd() * 2)) % NN_GRIDS.length; }
+  ];
+  if (c.mode === 'td') ops.push(() => { c.gamma = step(NN_TD_GAMMAS, c.gamma); }, () => { c.gamma = step(NN_TD_GAMMAS, c.gamma); });
+  const k = 1 + (rnd() < 0.4 ? 1 : 0);
+  for (let q = 0; q < k; q++) ops[Math.floor(rnd() * ops.length)]();
+  return c;
 }
 
-function computeNeuralSeries(candles, opts) {
-  const n = candles.length;
-  const res = new Array(n).fill(null);
-  const trainEnd = Math.max(0, Math.min(n, Math.floor((opts && opts.trainEnd) || 0)));
-  const info = { trained: false, reason: '' };
-  res.info = info;
-  if (n < 100 || trainEnd < 400) { info.reason = 'малко данни за обучение'; return res; }
-  const prices = candles.map(c => c.close);
-  const c = {
-    rsiV: computeRSI(candles, 14), ema20: computeEMA(prices, 20), ema50: computeEMA(prices, 50), ema200: computeEMA(prices, 200),
-    macd: computeMACD(prices), atrV: computeATR(candles, 14), adxR: computeADX(candles, 14),
-    volV: candles.map(x => x.volume || 0)
-  };
-  c.meanAtrV = rollingMean(c.atrV, 2000); c.meanVolV = rollingMean(c.volV, 2000);
-  const D = 14, V = NN_VARIANTS.length, L = NN_LEV.length, NH = NN_HOLDS.length;
-  const idx = [];
-  for (let j = 60; j + NN_H < trainEnd; j++) idx.push(j);
-  if (idx.length < 300) { info.reason = 'малко обучителни свещи'; return res; }
-  const X = idx.map(j => nnFeatures(candles, c, j).map(v => isFinite(v) ? v : 0));
-  const Y = idx.map(j => nnOutcomes(candles, c.atrV, j));
-  const nTr = Math.floor(idx.length * 0.8);
-  const mu = new Float64Array(D), sd = new Float64Array(D);
-  for (let d = 0; d < D; d++) {
-    let a = 0; for (let i = 0; i < nTr; i++) a += X[i][d]; mu[d] = a / nTr;
-    let q = 0; for (let i = 0; i < nTr; i++) q += (X[i][d] - mu[d]) ** 2; sd[d] = Math.sqrt(q / nTr) || 1;
+// TD обучение (Temporal Difference): мрежата учи ЕДНА стойност V(s) на пазарното състояние — очакваната дисконтирана
+// сума от бъдещите ходове на цената (в ATR): V(s_t) ← r_{t+1} + γ·V(s_{t+1}) (целева мрежа, обновявана на кръгове).
+// V > 0 → BUY, V < 0 → SELL; вход при |V| ≥ праг (от калибровката); TP/SL/време са на вариант 3 от мрежата (cfg.grid, cfg.hold).
+const NN_TD_PICK = 2;
+async function nnTdCandidate(candles, c, idx, Xn, tr, cal, te, cfg, seed, yieldFn) {
+  const len = idx.length, variants = nnVariants(cfg), G = variants.length / 2;
+  const R = idx.map(j => Math.max(-3, Math.min(3, (candles[j + 1].close - candles[j].close) / (c.atrV[j] || 1))));
+  const nextPos = idx.map((j, k) => (k + 1 < len && idx[k + 1] === j + 1) ? k + 1 : -1);
+  let net = null;
+  for (let round = 0; round < NN_TD_ROUNDS; round++) {
+    const Y = new Array(len);
+    for (let i = 0; i < len; i++) Y[i] = [R[i] + ((net && nextPos[i] >= 0) ? cfg.gamma * nnFwd(net.sizes, net.W, net.B, Xn[nextPos[i]])[0] : 0)];
+    net = await nnTrain(Xn, Y, tr, cal, 1, seed + round * 31, Object.assign({}, cfg, { maxEp: 8 }), yieldFn, net ? { W: net.W, B: net.B } : null);
   }
-  const norm = (x) => { const o = new Float64Array(D); for (let d = 0; d < D; d++) o[d] = Math.max(-5, Math.min(5, (x[d] - mu[d]) / sd[d])); return o; };
-  const Xn = X.map(norm);
-  // ── Разпознаване на шанса (непроменено): MLP → най-добър от 12 варианта, праг от валидацията, новост ──
-  const net = nnTrain(Xn, Y, nTr, D, V, 12345, 32, 16, 60);
-  const fwd = (z) => net(z);
-  const pickBest = (o) => { let bv = 0; for (let v = 1; v < V; v++) if (o[v] > o[bv]) bv = v; return bv; };
-  const preds = [];
-  for (let i = nTr; i < idx.length; i++) { const o = fwd(Xn[i]); const bv = pickBest(o); preds.push({ e: o[bv], r: Y[i][bv], bv, i }); }
+  const Y12 = idx.map(j => nnOutcomes(candles, c.atrV, j, variants));
+  const val = (i) => nnFwd(net.sizes, net.W, net.B, Xn[i])[0];
+  const vc = cal.map(i => val(i)), ab = vc.map(Math.abs).sort((a, b) => a - b);
   let thr = null, bestTot = -Infinity;
-  for (const t of [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.7]) {
-    let cnt = 0, tot = 0; for (const q of preds) if (q.e >= t) { cnt++; tot += q.r; }
-    if (cnt >= 30 && tot > bestTot) { bestTot = tot; thr = t; }
+  for (const q of [0.5, 0.7, 0.85, 0.93]) {
+    const t = ab[Math.min(ab.length - 1, Math.floor(ab.length * q))];
+    let cnt = 0, tot = 0;
+    cal.forEach((i, k) => { if (Math.abs(vc[k]) >= t) { cnt++; tot += Y12[i][vc[k] > 0 ? NN_TD_PICK : G + NN_TD_PICK]; } });
+    if (cnt >= 20 && tot > bestTot) { bestTot = tot; thr = t; }
   }
-  if (thr == null) thr = 0.15;
-  const KN = 5;
-  const knnDist = (z, limitIdx) => {
-    const ds = [];
-    for (let i = 0; i < limitIdx; i++) { const x = Xn[i]; let dd = 0; for (let d = 0; d < D; d++) { const t = x[d] - z[d]; dd += t * t; } ds.push(dd); }
-    ds.sort((a, b) => a - b);
-    return Math.sqrt(ds[Math.min(KN - 1, ds.length - 1)]);
-  };
-  const vd = [];
-  for (let i = nTr; i < idx.length; i += 3) vd.push(knnDist(Xn[i], nTr - NN_H));
-  vd.sort((a, b) => a - b);
-  const noveltyLim = vd.length ? vd[Math.floor(vd.length * 0.9)] : Infinity;
+  const thrOk = thr != null; if (!thrOk) thr = ab[Math.floor(ab.length * 0.85)] || 0.01;
+  const varMean = new Float64Array(variants.length); for (const i of te) for (let v = 0; v < variants.length; v++) varMean[v] += Y12[i][v] / te.length;
+  let n = 0, sum = 0, sq = 0, baseSum = 0;
+  for (const i of te) { const v = val(i); if (Math.abs(v) >= thr) { const vi = v > 0 ? NN_TD_PICK : G + NN_TD_PICK; n++; const r = Y12[i][vi]; sum += r; sq += r * r; baseSum += varMean[vi]; } }
+  const mean = n ? sum / n : 0, bse = n ? baseSum / n : 0, edge = mean - bse;
+  const se = n > 1 ? Math.sqrt(Math.max(0, sq / n - mean * mean) / n) : 1;
+  const score = n >= 15 ? edge - se : -9 + n / 100;
+  return { net, thr, thrOk, rec: { cfg, score, edge, se, n, mean, base: bse, thr, thrOk, epochs: NN_TD_ROUNDS, valMSE: net.valMSE } };
+}
 
-  // ── Настройка на TP / SL / време: само за вече избраната посока. Върху най-близките минали случаи се тества
-  // плътна мрежа (11 TP × 11 SL × 7 времена) и се взема комбинацията с най-добра долна граница на
-  // предимството на единица риск (след изваждане на общия дрейф на комбинацията). ──
-  const nPath = idx.filter(j => j + NN_HMAX < trainEnd).length;   // примери с пълен път до 100 бара
-  const PATH = new Array(nPath);
-  for (let i = 0; i < nPath; i++) PATH[i] = nnPath(candles, c.atrV, idx[i]);
-  const E = Xn.map(z => Float64Array.from(net(z, true).h));
-  const ED = E[0].length;
-  const NC = L * L * NH, cidx = (a, b, h) => (a * L + b) * NH + h;
-  const globalMean = (upto, dir) => {
-    const g = new Float64Array(NC);
-    for (let i = 0; i < upto; i++) { const P = PATH[i]; for (let a = 0; a < L; a++) for (let b = 0; b < L; b++) for (let h = 0; h < NH; h++) g[cidx(a, b, h)] += nnOutcome(P, dir, a, b, h); }
-    for (let k = 0; k < NC; k++) g[k] /= Math.max(1, upto);
-    return g;
-  };
-  const K = 60, SEP = 12;
-  const sum = new Float64Array(NC), sq = new Float64Array(NC);
-  const tune = (z, upto, g, dir) => {
-    upto = Math.min(upto, nPath);
-    const dist = new Float64Array(upto);
-    for (let i = 0; i < upto; i++) { const e = E[i]; let t = 0; for (let d = 0; d < ED; d++) { const q = e[d] - z[d]; t += q * q; } dist[i] = t; }
-    const ord = Array.from({ length: upto }, (_, i) => i).sort((p, q) => dist[p] - dist[q]);
-    const pick = [];
-    for (let q = 0; q < ord.length && pick.length < K; q++) { const i = ord[q]; let ok = true; for (let p = 0; p < pick.length; p++) if (Math.abs(pick[p] - i) < SEP) { ok = false; break; } if (ok) pick.push(i); }
-    if (pick.length < 20) return null;
-    sum.fill(0); sq.fill(0);
-    for (const i of pick) { const P = PATH[i]; for (let a = 0; a < L; a++) for (let b = 0; b < L; b++) for (let h = 0; h < NH; h++) { const o = nnOutcome(P, dir, a, b, h), k = cidx(a, b, h); sum[k] += o; sq[k] += o * o; } }
-    const m = pick.length;
-    let best = null;
-    for (let a = 0; a < L; a++) for (let b = 0; b < L; b++) for (let h = 0; h < NH; h++) {
-      const k = cidx(a, b, h), mean = sum[k] / m, vr = Math.max(1e-9, sq[k] / m - mean * mean);
-      const slv = NN_LEV[b], score = (mean - g[k]) / slv - Math.sqrt(vr / m) / slv;
-      if (mean > 0 && (!best || score > best.score)) best = { a, b, h, score };
-    }
-    return best;
-  };
-  // Валидация: настроените стойности трябва да бият фиксираната двойка на мрежата, иначе се ползва нейната.
-  const upVal = Math.max(100, Math.min(nTr - NN_HMAX, nPath));
-  const gV = [globalMean(upVal, 0), globalMean(upVal, 1)];
-  let totTuned = 0, totFixed = 0, cntV = 0;
-  for (const q of preds) {
-    if (q.e < thr || q.i >= nPath) continue;
-    const dir = NN_VARIANTS[q.bv].dir === 'BUY' ? 1 : 0;
-    const bt = tune(E[q.i], upVal, gV[dir], dir);
-    if (!bt) continue;
-    totTuned += nnOutcome(PATH[q.i], dir, bt.a, bt.b, bt.h);
-    totFixed += q.r; cntV++;
+// Обучение с избор на алгоритъм. Използва само свещи с индекс < trainEnd. Връща { snap, cands } или { reason }.
+async function nnLearn(candles, c, trainEnd, opts) {
+  const yieldFn = opts.yieldFn, say = opts.onProgress || (() => {});
+  const lo = Math.max(60, trainEnd - (opts.trainBars || NN_MAX_TRAIN_BARS)), idx = [];
+  const skip = opts.skipBar;   // свещи при затворен пазар (странично движение) не влизат в обучението
+  for (let j = lo; j + NN_MAXH < trainEnd; j++) { if (skip && skip(candles[j].time)) continue; idx.push(j); }
+  const len = idx.length;
+  const nA = Math.floor(len * 0.7), nB = Math.floor(len * 0.85), E = NN_MAXH;
+  const tr = [], cal = [], te = [];
+  for (let i = 0; i < nA - E; i++) tr.push(i);
+  for (let i = nA; i < nB - E; i++) cal.push(i);
+  for (let i = nB; i < len; i++) te.push(i);
+  if (tr.length < 200 || cal.length < 60 || te.length < 60) return { reason: 'малко обучителни свещи (' + len + ')' };
+  const X = idx.map(j => nnFeatures(candles, c, j).map(v => isFinite(v) ? v : 0));
+  const mu = new Float64Array(NN_D), sd = new Float64Array(NN_D);
+  for (let d = 0; d < NN_D; d++) {
+    let a = 0; for (const i of tr) a += X[i][d]; mu[d] = a / tr.length;
+    let q = 0; for (const i of tr) q += (X[i][d] - mu[d]) ** 2; sd[d] = Math.sqrt(q / tr.length) || 1;
   }
-  const useTuned = cntV >= 20 && totTuned > totFixed;
-  info.trained = true; info.samples = idx.length; info.thr = thr; info.noveltyLim = noveltyLim;
-  info.valPicks = preds.filter(q => q.e >= thr).length;
-  info.tuned = useTuned; info.valTuned = totTuned; info.valFixed = totFixed;
-  // ── Прилагане ──
-  const gAll = [globalMean(nPath, 0), globalMean(nPath, 1)];
-  let ok = 0, tot = 0;
-  for (let i = trainEnd; i < n; i++) {
-    const x = nnFeatures(candles, c, i);
-    if (!x.every(isFinite)) continue;
-    tot++;
-    const z = norm(x), o = fwd(z), bv = pickBest(o);
-    let plan = null, buyPct = 50;
-    if (o[bv] >= thr && knnDist(z, idx.length) <= noveltyLim) {
-      const vr = NN_VARIANTS[bv], dir = vr.dir === 'BUY' ? 1 : 0;
-      plan = { dir: vr.dir, tpMult: vr.tp, slMult: vr.sl, hold: vr.hold };
-      if (useTuned) {
-        const bt = tune(Float64Array.from(net(z, true).h), nPath, gAll[dir], dir);
-        if (bt) plan = { dir: vr.dir, tpMult: NN_LEV[bt.a], slMult: NN_LEV[bt.b], hold: NN_HOLDS[bt.h] };
-      }
-      buyPct = 50 + (dir ? 1 : -1) * 50 * Math.tanh(o[bv] * 2);
-      ok++;
-    }
-    res[i] = { time: candles[i].time, buyPct, sellPct: 100 - buyPct };
-    if (plan) res[i].plan = plan;
+  const norm = (x) => { const o = new Float64Array(NN_D); for (let d = 0; d < NN_D; d++) o[d] = Math.max(-5, Math.min(5, (x[d] - mu[d]) / sd[d])); return o; };
+  const Xn = X.map(norm);
+  const nrm = (z) => { let t = 0; for (let d = 0; d < NN_D; d++) t += z[d] * z[d]; return Math.sqrt(t); };
+
+  const base = Object.assign({}, NN_DEFAULT_CFG, opts.cfg || {});
+  const cfgs = [base], seen = new Set([JSON.stringify(base)]);
+  for (let k = 0; cfgs.length < 1 + (opts.mutations || 0) && k < 20; k++) {
+    const m = nnMutateCfg(base, (opts.seed || 1) * 977 + k * 131);
+    const key = JSON.stringify(m); if (!seen.has(key)) { seen.add(key); cfgs.push(m); }
   }
-  info.evalBars = tot; info.signalBars = ok;
+  const cands = []; let winner = null;
+  for (let ci = 0; ci < cfgs.length; ci++) {
+    const cfg = cfgs[ci], variants = nnVariants(cfg), V = variants.length;
+    say({ type: 'cand', k: ci + 1, total: cfgs.length, cfg, mutated: ci > 0 });
+    if (cfg.mode === 'td') {
+      const tdr = await nnTdCandidate(candles, c, idx, Xn, tr, cal, te, cfg, (opts.seed || 1) * 7919 + ci * 104729, yieldFn);
+      const nrmT = (z) => { let t = 0; for (let d = 0; d < NN_D; d++) t += z[d] * z[d]; return Math.sqrt(t); };
+      const nm = tr.concat(cal).map(i => nrmT(Xn[i])).sort((a, b) => a - b);
+      cands.push(tdr.rec);
+      if (!winner || tdr.rec.score > winner.rec.score + 1e-9) winner = { rec: tdr.rec, net: tdr.net, thr: tdr.thr, noveltyLim: nm[Math.floor(nm.length * 0.95)] || 99 };
+      say({ type: 'cand-done', k: ci + 1, total: cfgs.length, rec: tdr.rec });
+      continue;
+    }
+    const Y = idx.map(j => nnOutcomes(candles, c.atrV, j, variants));
+    const net = await nnTrain(Xn, Y, tr, cal, V, (opts.seed || 1) * 7919 + ci * 104729, cfg, yieldFn);
+    const pick = (o) => { let bv = 0; for (let v = 1; v < V; v++) if (o[v] > o[bv]) bv = v; return bv; };
+    const calP = cal.map(i => { const o = nnFwd(net.sizes, net.W, net.B, Xn[i]); const bv = pick(o); return { e: o[bv], r: Y[i][bv] }; });
+    let thr = null, bestTot = -Infinity;
+    for (const t of [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.7]) {
+      let cnt = 0, tot = 0; for (const q of calP) if (q.e >= t) { cnt++; tot += q.r; }
+      if (cnt >= 20 && tot > bestTot) { bestTot = tot; thr = t; }
+    }
+    const thrOk = thr != null; if (!thrOk) thr = 0.15;
+    // Тест (невиждан): реален резултат на избраните − среден резултат на същите варианти върху всички тестови бари (без дрейф).
+    const varMean = new Float64Array(V); for (const i of te) for (let v = 0; v < V; v++) varMean[v] += Y[i][v] / te.length;
+    let n = 0, sum = 0, sq = 0, baseSum = 0;
+    for (const i of te) { const o = nnFwd(net.sizes, net.W, net.B, Xn[i]); const bv = pick(o); if (o[bv] >= thr) { n++; const r = Y[i][bv]; sum += r; sq += r * r; baseSum += varMean[bv]; } }
+    const mean = n ? sum / n : 0, bse = n ? baseSum / n : 0, edge = mean - bse;
+    const se = n > 1 ? Math.sqrt(Math.max(0, sq / n - mean * mean) / n) : 1;
+    const score = n >= 15 ? edge - se : -9 + n / 100;
+    const norms = tr.concat(cal).map(i => nrm(Xn[i])).sort((a, b) => a - b);
+    const noveltyLim = norms[Math.floor(norms.length * 0.95)] || 99;
+    const rec = { cfg, score, edge, se, n, mean, base: bse, thr, thrOk, epochs: net.epochs, valMSE: net.valMSE };
+    cands.push(rec);
+    if (!winner || score > winner.rec.score + 1e-9) winner = { rec, net, thr, noveltyLim };
+    say({ type: 'cand-done', k: ci + 1, total: cfgs.length, rec });
+  }
+  const w = winner;
+  const snap = {
+    at: new Date().toISOString(), trainedTo: candles[trainEnd - 1].time, from: candles[idx[0]].time, samples: len,
+    cfg: w.rec.cfg, net: w.net.exportNet(),
+    mu: Array.from(mu, v => Math.round(v * 1e5) / 1e5), sd: Array.from(sd, v => Math.round(v * 1e5) / 1e5),
+    thr: w.thr, noveltyLim: Math.round(w.noveltyLim * 1e3) / 1e3,
+    test: { n: w.rec.n, mean: +w.rec.mean.toFixed(4), base: +w.rec.base.toFixed(4), edge: +w.rec.edge.toFixed(4), score: +w.rec.score.toFixed(4), se: +w.rec.se.toFixed(4) }
+  };
+  snap.proven = w.rec.n >= 30 && w.rec.edge > 0 && w.rec.edge / Math.max(1e-9, w.rec.se) >= 1.5;
+  return { snap, cands };
+}
+
+// Прогноза за бар i с обучена снимка. { buyPct, plan|null } или null (липсват показатели).
+function nnApply(candles, c, snap, i) {
+  const x = nnFeatures(candles, c, i);
+  if (!x.every(isFinite)) return null;
+  const z = new Float64Array(NN_D); let nz = 0;
+  for (let d = 0; d < NN_D; d++) { z[d] = Math.max(-5, Math.min(5, (x[d] - snap.mu[d]) / (snap.sd[d] || 1))); nz += z[d] * z[d]; }
+  nz = Math.sqrt(nz);
+  const net = snap.net, W = net.W.map(a => Float64Array.from(a)), B = net.B.map(a => Float64Array.from(a));
+  const o = nnFwd(net.sizes, W, B, z);
+  if (snap.cfg && snap.cfg.mode === 'td') {
+    const v = o[0], vs = nnVariants(snap.cfg), G = vs.length / 2;
+    if (Math.abs(v) < snap.thr || nz > snap.noveltyLim) return { buyPct: 50 + 50 * Math.tanh(v), hyb: 50 + 50 * Math.tanh(v), plan: null };
+    const vr = vs[v > 0 ? NN_TD_PICK : G + NN_TD_PICK];
+    return { buyPct: 50 + 50 * Math.tanh(v), hyb: 50 + 50 * Math.tanh(v), plan: { dir: vr.dir, tpMult: vr.tp, slMult: vr.sl, hold: vr.hold } };
+  }
+  let bv = 0; for (let v = 1; v < o.length; v++) if (o[v] > o[bv]) bv = v;
+  const vr = nnVariants(snap.cfg)[bv];
+  // „Чиста“ вероятност (без праг/новост): най-добрият очакван резултат на BUY варианти срещу SELL варианти.
+  const G2 = o.length / 2; let eB = -Infinity, eS = -Infinity;
+  for (let v = 0; v < G2; v++) { if (o[v] > eB) eB = o[v]; if (o[G2 + v] > eS) eS = o[G2 + v]; }
+  const hyb = 50 + 50 * Math.tanh(1.5 * (eB - eS));
+  let plan = null, buyPct = 50;
+  if (o[bv] >= snap.thr && nz <= snap.noveltyLim) {
+    plan = { dir: vr.dir, tpMult: vr.tp, slMult: vr.sl, hold: vr.hold };
+    buyPct = 50 + (vr.dir === 'BUY' ? 1 : -1) * 50 * Math.tanh(o[bv] * 2);
+  }
+  return { buyPct, hyb, plan };
+}
+
+// Ходом напред: за всеки сегмент от `every` бара (от fromIdx нататък) ползва последната снимка, обучена само с
+// данни до началото на сегмента; ако няма достатъчно прясна — обучава нова (и я записва в паметта).
+// opts: { brain, every, yieldFn, onProgress, symbol, interval }. Връща { series, brain, changed }.
+async function nnWalkForward(candles, fromIdx, opts) {
+  opts = opts || {};
+  const n = candles.length, series = new Array(n).fill(null);
+  const info = { trained: false, reason: '', segments: [], learns: 0, reused: 0, evalBars: 0, signalBars: 0 };
+  series.info = info;
+  const say = opts.onProgress || (() => {});
+  const brain = opts.brain || { version: 1, symbol: opts.symbol || '', interval: opts.interval || '', cfg: Object.assign({}, NN_DEFAULT_CFG), gen: 0, snapshots: [], log: [] };
+  if (!Array.isArray(brain.snapshots)) brain.snapshots = [];
+  if (!Array.isArray(brain.log)) brain.log = [];
+  const mode = opts.mode === 'td' ? 'td' : 'mc';
+  if (!brain.cfg) brain.cfg = Object.assign({}, NN_DEFAULT_CFG);
+  if ((brain.cfg.mode || 'mc') !== mode) brain.cfg = Object.assign({}, NN_DEFAULT_CFG, { mode });   // смяна на режима → нова конфигурация (снимките на другия режим не се ползват)
+  fromIdx = Math.max(0, Math.min(n, Math.floor(fromIdx || 0)));
+  if (n < 100 || fromIdx < 400) { info.reason = 'малко данни за обучение (преди периода има ' + fromIdx + ' свещи, трябват ≥ 400)'; return { series, brain, changed: false }; }
+  const diffs = []; for (let i = 1; i < Math.min(n, 400); i++) diffs.push(candles[i].time - candles[i - 1].time);
+  diffs.sort((a, b) => a - b);
+  const ivSec = diffs[Math.floor(diffs.length / 2)] || 60;
+  const TB = Math.max(1000, Math.min(NN_MAX_TRAIN_BARS, Math.floor(opts.trainBars) || NN_MAX_TRAIN_BARS));
+  const every = Math.max(0, Math.floor(opts.every || 0)), fresh = every > 0 ? every : 2000;
+  const starts = [fromIdx];
+  if (every > 0) for (let s = fromIdx + every; s < n - 1; s += every) starts.push(s);
+  const segs = starts.map((s, k) => ({ s, e: k + 1 < starts.length ? starts[k + 1] : n }));
+  const eligible = (tPrev) => brain.snapshots.filter(sn => ((sn.cfg && sn.cfg.mode) || 'mc') === mode && sn.trainedTo <= tPrev).sort((a, b) => b.trainedTo - a.trainedTo)[0] || null;
+  for (const sg of segs) {
+    const tPrev = candles[sg.s - 1].time, b = eligible(tPrev);
+    sg.trainTo = tPrev; sg.trainFrom = candles[Math.max(60, sg.s - TB)].time;
+    sg.samples = Math.max(0, Math.min(TB, sg.s - 60) - NN_MAXH);
+    sg.action = (b && (tPrev - b.trainedTo) / ivSec <= fresh / 2) ? 'reuse' : 'learn';
+    sg.startTime = candles[sg.s].time;
+  }
+  info.segments = segs.map(x => ({ s: x.s, action: x.action, trainFrom: x.trainFrom, trainTo: x.trainTo, startTime: x.startTime, samples: x.samples }));
+  say({ type: 'plan', segs: info.segments, memory: { gen: brain.gen || 0, snapshots: brain.snapshots.length, cfg: brain.cfg } });
+  const c = nnContext(candles);
+  let firstLearn = true;
+  for (let k = 0; k < segs.length; k++) {
+    const sg = segs[k], tPrev = candles[sg.s - 1].time;
+    let snap = eligible(tPrev);
+    const stale = !snap || (tPrev - snap.trainedTo) / ivSec > fresh / 2;
+    if (stale) {
+      say({ type: 'learn-start', k: k + 1, total: segs.length, trainFrom: sg.trainFrom, trainTo: sg.trainTo });
+      brain.gen = (brain.gen || 0) + 1;
+      const r = await nnLearn(candles, c, sg.s, { trainBars: TB, skipBar: opts.skipBar, cfg: brain.cfg, mutations: firstLearn ? 2 : 1, seed: brain.gen, yieldFn: opts.yieldFn, onProgress: say });
+      firstLearn = false;
+      if (r.snap) {
+        r.snap.gen = brain.gen;
+        const prevCfg = brain.cfg;
+        brain.cfg = r.snap.cfg;
+        brain.snapshots.push(r.snap);
+        brain.snapshots.sort((a, b) => a.trainedTo - b.trainedTo);
+        while (brain.snapshots.length > NN_MAX_SNAPSHOTS) brain.snapshots.shift();
+        brain.log.push({ gen: brain.gen, at: r.snap.at, from: r.snap.from, to: r.snap.trainedTo, samples: r.snap.samples, changedAlgorithm: JSON.stringify(prevCfg) !== JSON.stringify(r.snap.cfg), cfg: r.snap.cfg, test: r.snap.test, cands: r.cands.map(x => ({ cfg: x.cfg, edge: +x.edge.toFixed(4), n: x.n, score: +x.score.toFixed(4) })) });
+        while (brain.log.length > 60) brain.log.shift();
+        info.learns++; info.lastSnap = r.snap;
+        snap = r.snap;
+        say({ type: 'learn-done', k: k + 1, total: segs.length, snap: r.snap, cands: r.cands });
+      } else { say({ type: 'learn-fail', reason: r.reason }); }
+    } else { info.reused++; info.lastSnap = snap; say({ type: 'reuse', k: k + 1, total: segs.length, snap }); }
+    if (!snap) { info.reason = 'няма обучена мрежа (малко данни)'; continue; }
+    for (let i = sg.s; i < sg.e; i++) {
+      const o = nnApply(candles, c, snap, i);
+      if (!o) continue;
+      info.evalBars++; if (o.plan) info.signalBars++;
+      if (opts.hybrid) { series[i] = { time: candles[i].time, buyPct: o.hyb, sellPct: 100 - o.hyb }; continue; }   // модел 13: само вероятност, решава общата логика на Hermes
+      series[i] = { time: candles[i].time, buyPct: o.buyPct, sellPct: 100 - o.buyPct };
+      if (o.plan) series[i].plan = o.plan;
+      if (opts.yieldFn && (i % 400) === 0) await opts.yieldFn();
+    }
+  }
+  info.trained = info.evalBars > 0;
+  return { series, brain, changed: info.learns > 0 };
+}
+
+// Синхронен вариант (за компаратори/спомагателни пътища): само прилага готова снимка `opts.snapshot`.
+function computeNeuralSeries(candles, opts) {
+  const n = candles.length, res = new Array(n).fill(null);
+  res.info = { trained: false, reason: 'невронната мрежа се пуска само от симулацията (Hermes)' };
+  const snap = opts && opts.snapshot, from = Math.max(0, Math.floor((opts && opts.trainEnd) || 0));
+  if (!snap || n < 100) return res;
+  const c = nnContext(candles);
+  for (let i = from; i < n; i++) {
+    const o = nnApply(candles, c, snap, i); if (!o) continue;
+    res[i] = { time: candles[i].time, buyPct: o.buyPct, sellPct: 100 - o.buyPct };
+    if (o.plan) res[i].plan = o.plan;
+  }
+  res.info = { trained: true, reason: '' };
   return res;
 }
 
@@ -1268,7 +1382,9 @@ function computeNeuralSeries(candles, opts) {
 // Returns an array aligned with `candles` (null for the warm-up window).
 function computeModelProbCore(candles, modelIndex, opts) {
   // Логистична 3 (11) е временно ПЪЛНО копие на Логистична 2 (8) — за експерименти (старата логика на 11 е изключена).
-  if (modelIndex === 11) modelIndex = 8;
+  // Модел 11 = Логистична 2 със СМЕКЧАВАНЕ: делът по маска се изглажда към общия дял на прозореца (K=25).
+  let smooth11 = false;
+  if (modelIndex === 11) { modelIndex = 8; smooth11 = true; }
   const n = candles.length;
   if (n < 30) return null;
   const invert = (opts && Array.isArray(opts.invert)) ? opts.invert : [];
@@ -1494,7 +1610,11 @@ function computeModelProbCore(candles, modelIndex, opts) {
     } else if (modelIndex === 1 || modelIndex === 8) {
       const mask = maskAt(i);
       val = totalTrades > 0 ? (totalWins / totalTrades) * 100 : 50;
-      if (combos.has(mask)) { const cc = combos.get(mask); if (cc.total > 0) val = (cc.wins / cc.total) * 100; }
+      if (smooth11) {
+        const K = 25, base = totalTrades > 0 ? totalWins / totalTrades : 0.5;
+        const cc = combos.get(mask) || { total: 0, wins: 0 };
+        val = (cc.wins + K * base) / (cc.total + K) * 100;
+      } else if (combos.has(mask)) { const cc = combos.get(mask); if (cc.total > 0) val = (cc.wins / cc.total) * 100; }
     } else if (modelIndex === 9) {
       const ar = analog.evalAt(i);
       val = ar.buyPct;
@@ -1785,6 +1905,8 @@ if (typeof module !== 'undefined' && module.exports) {
     rollingMean,
     computeModelProbSeries,
     computeNeuralSeries,
+    nnWalkForward,
+    nnContext,
     computeModelProbSeriesLive,
     computeModelProbCore,
     computeModelProbSequence,

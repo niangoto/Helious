@@ -251,6 +251,23 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // Памет на невронната мрежа (HERMES модел 12): четене свободно, запис — само за влязъл потребител или от локалния компютър.
+  if (url.pathname === '/api/nn/brain') {
+    const store = require('./brain-store');
+    try {
+      if (req.method === 'GET') {
+        return sendJson(res, 200, { ok: true, brain: store.load(url.searchParams.get('symbol'), url.searchParams.get('interval')) });
+      }
+      if (req.method === 'POST') {
+        const ra = (req.socket && req.socket.remoteAddress) || '';
+        const local = /^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(ra) && !req.headers['x-forwarded-for'];
+        if (!authUser(req) && !local) return sendJson(res, 401, { ok: false, error: 'Изисква вход (паметта не е запазена)' });
+        const body = await readJson(req);
+        return sendJson(res, 200, Object.assign({ ok: true }, store.save(body.symbol, body.interval, body.brain)));
+      }
+    } catch (e) { return sendJson(res, 200, { ok: false, error: e.message }); }
+  }
+
   // Версия (за проверка коя версия/комит е заредена — особено при кеш).
   if (url.pathname === '/version' && req.method === 'GET') {
     return sendJson(res, 200, buildInfo());
