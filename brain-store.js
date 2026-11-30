@@ -41,6 +41,26 @@ function save(symbol, interval, brain) {
   if (!f) throw new Error('Невалиден символ/интервал');
   if (!brain || typeof brain !== 'object' || !Array.isArray(brain.snapshots)) throw new Error('Невалидна памет');
   brain.symbol = String(symbol).toUpperCase(); brain.interval = String(interval);
+  // Сливане със записаното (Hermes и HEROS пишат в един файл): обединяват се снимките и дневникът; настройките/конфигурацията са от новия запис.
+  const cur = load(symbol, interval);
+  if (cur && Array.isArray(cur.snapshots)) {
+    const seen = new Set(brain.snapshots.map(x => x.at));
+    for (const x of cur.snapshots) if (!seen.has(x.at)) brain.snapshots.push(x);
+    brain.snapshots.sort((a, b) => a.trainedTo - b.trainedTo);
+    while (brain.snapshots.length > 14) brain.snapshots.shift();
+    const ls = new Set((brain.log || []).map(x => x.at)); brain.log = brain.log || [];
+    for (const x of (cur.log || [])) if (!ls.has(x.at)) brain.log.push(x);
+    brain.log.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    while (brain.log.length > 60) brain.log.shift();
+    brain.gen = Math.max(brain.gen || 0, cur.gen || 0);
+    if (cur.settings) {   // настройки по източник (hermes/heros) — взема се по-новата
+      brain.settings = brain.settings || {};
+      for (const k of Object.keys(cur.settings)) {
+        const a = brain.settings[k], b = cur.settings[k];
+        if (!a || String((b && (b.savedAt || b.at)) || '') > String((a && (a.savedAt || a.at)) || '')) brain.settings[k] = b;
+      }
+    }
+  }
   brain.updatedAt = new Date().toISOString();
   const txt = JSON.stringify(brain);
   if (txt.length > MAX_BYTES) throw new Error('Паметта е твърде голяма');

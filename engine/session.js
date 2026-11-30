@@ -15,6 +15,8 @@ const models = require('../models');
 const db = require('../db');
 const mt5 = require('./mt5');
 const { normalizeParams, entryDecision } = require('./strategy');
+const brainStore = require('../brain-store');
+const isNN = (m) => m === 12 || m === 13;   // 12 = невронна (сама решава), 13 = вероятност от невронна + общата логика
 
 const IV_SEC = { '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '1d': 86400 };
 const WINDOW = 3000;          // свещи за модела/ATR
@@ -83,6 +85,7 @@ class Session {
     this.tradeIds = new Set();
     this.levels = new Map();        // ticket → {sl,tp} (историята на MT5 не ги пази за затворените)
     this.closeReasons = new Map();  // ticket → причина, зададена от нас
+    this.holds = new Map();         // ticket → време на задържане (бара), избрано от невронната мрежа
     this.startBalance = null;
     this.realized = 0;
     this.peak = 0; this.maxDD = 0;
@@ -98,6 +101,7 @@ class Session {
   // max(3000, lookback) + lookback (допълнителна история пред прозореца за статистиката);
   // индикаторите се смятат върху цялата серия. При включена — само `lookback` (+ малък запас).
   histLen() {
+    if (isNN(this.model)) return Math.min(40000, this.P.nnTrainBars + 400);   // невронна: свещи за обучение
     const L = this.window();
     return this.P.strictWindow ? L : Math.min(40000, Math.max(3000, L) + L);
   }
@@ -194,7 +198,7 @@ class Session {
         reason, spread: (() => { const inf = (this.state[t.symbol] || {}).info, lv = this.levels.get(t.ticket) || {}; return inf && lv.spreadPx > 0 && inf.contract > 0 && inf.tickSize > 0 ? lv.spreadPx * t.volume * inf.contract * ((inf.tickValue / inf.tickSize) / inf.contract) : 0; })(), spreadPx: (this.levels.get(t.ticket) || {}).spreadPx || null, sl: (this.levels.get(t.ticket) || {}).sl || null, tp: (this.levels.get(t.ticket) || {}).tp || null,
         buyPct: (this.levels.get(t.ticket) || {}).buyPct != null ? this.levels.get(t.ticket).buyPct : null, sellPct: (this.levels.get(t.ticket) || {}).sellPct != null ? this.levels.get(t.ticket).sellPct : null
       });
-      this.levels.delete(t.ticket);
+      this.levels.delete(t.ticket); this.holds.delete(t.ticket);
     }
     this.trades.sort((a, b) => a.closedAt - b.closedAt);
     this.realized = this.trades.reduce((s, t) => s + t.pnl, 0);
@@ -266,13 +270,75 @@ class Session {
     }
   }
 
+  // ── Невронна мрежа (модели 12/13) ─────────────────────────
+  // Памет: brain/nn/<СИМВОЛ>_<интервал>.json (същата като в HERMES — започва със знанията от там).
+  // Обучението тече на заден план върху свещите от MT5 (само затворени) и се записва в паметта (→ git).
+  nnState(symbol, st) {
+    if (!st.nn) st.nn = { brain: null, loaded: false, training: false, snap: null, ctxKey: '', c: null, msg: 'Зареждане на паметта на мрежата...', lastTry: 0 };
+    return st.nn;
+  }
+
+  nnEnsure(symbol, st) {
+    const nn = this.nnState(symbol, st);
+    const mode = this.P.nnMode;
+    const iv = IV_SEC[this.interval];
+    if (!nn.loaded) {
+      nn.loaded = true;
+      try { nn.brain = brainStore.load(symbol, this.interval); } catch (e) { nn.brain = null; }
+      nn.brain = models.nnPrepareBrain(nn.brain, mode, symbol, this.interval);
+      nn.snap = models.nnLatestSnap(nn.brain, mode);
+    }
+    const arr = st.candles;
+    const closedN = (arr.length && arr[arr.length - 1].time + iv <= nowSec()) ? arr.length : arr.length - 1;   // затворените свещи
+    if (closedN < 700) { nn.msg = 'Малко свещи за обучение (' + closedN + ', трябват ≥ 700)'; return nn; }
+    const lastClosedT = arr[closedN - 1].time;
+    const stale = !nn.snap || (lastClosedT - nn.snap.trainedTo) / iv > this.P.nnEvery;
+    if (stale && !nn.training && Date.now() - nn.lastTry > 300000) {
+      nn.training = true; nn.lastTry = Date.now();
+      nn.msg = 'Невронната мрежа се обучава върху ' + closedN + ' свещи от MT5...';
+      const candles = arr.slice(0, closedN);
+      (async () => {
+        try {
+          const c = models.nnContext(candles);
+          const r = await models.nnRecordLearn(candles, c, candles.length, nn.brain, { trainBars: this.P.nnTrainBars, mutations: 2, yieldFn: () => new Promise(res => setImmediate(res)) });
+          if (r.snap) {
+            nn.snap = r.snap; nn.ctxKey = '';
+            nn.brain.settings = Object.assign({}, nn.brain.settings || {}, { heros: { at: new Date().toISOString(), mode, trainBars: this.P.nnTrainBars, every: this.P.nnEvery, model: this.model } });
+            try { brainStore.save(symbol, this.interval, nn.brain); } catch (e) { console.error('[nn] запис:', e.message); }
+            nn.msg = '';
+          } else nn.msg = 'Обучението не успя: ' + (r.reason || '?');
+        } catch (e) { nn.msg = 'Грешка при обучението: ' + e.message; console.error('[nn]', e); }
+        nn.training = false;
+      })();
+    }
+    if (!nn.snap) nn.msg = nn.training ? 'Невронната мрежа се обучава (първо обучение)...' : (nn.msg || 'Няма обучена мрежа');
+    return nn;
+  }
+
+  // Вероятност (и план за модел 12) за бар lastIdx на серията arr; null, докато няма обучена мрежа.
+  nnProb(symbol, st, arr, lastIdx) {
+    const nn = this.nnEnsure(symbol, st);
+    if (!nn.snap || lastIdx < 60) return null;
+    try {
+      const key = arr.length + '|' + arr[0].time + '|' + arr[lastIdx].time + '|' + arr[lastIdx].close + '|' + arr[lastIdx].high + '|' + arr[lastIdx].low;
+      if (nn.ctxKey !== key) { nn.c = models.nnContext(arr.length > lastIdx + 1 ? arr.slice(0, lastIdx + 1) : arr); nn.ctxKey = key; }
+      const o = models.nnApply(arr.length > lastIdx + 1 ? arr.slice(0, lastIdx + 1) : arr, nn.c, nn.snap, lastIdx);
+      if (!o) return null;
+      nn.msg = '';
+      return this.model === 13 ? { buyPct: o.hyb, plan: null } : { buyPct: o.buyPct, plan: o.plan };
+    } catch (e) { nn.msg = 'Грешка в мрежата: ' + e.message; return null; }
+  }
+
   async processSymbol(symbol, st) {
     const arr = st.candles;
     const bar = arr[arr.length - 1];
     const iv = IV_SEC[this.interval];
 
-    let prob = null;
-    if (arr.length >= 30) {
+    let prob = null, plan = null;
+    if (isNN(this.model)) {
+      const r = this.nnProb(symbol, st, arr, arr.length - 1);
+      if (r) { prob = { time: bar.time, buyPct: r.buyPct, sellPct: 100 - r.buyPct }; plan = r.plan; }
+    } else if (arr.length >= 30) {
       try {
         // Като в HERMES: при изключена „Само прозорец назад“ — обикновеното причинно изчисление
         // върху цялата серия (lookback ограничава статистиката); при включена — само последните
@@ -302,7 +368,7 @@ class Session {
     for (const pos of [...this.positions.values()]) {
       if (pos.symbol !== symbol) continue;
       const held = Math.max(0, Math.floor((nowSec() - pos.openTime) / iv));
-      if (held >= this.P.holdBars) { await this.closeTicket(pos, 'Време'); continue; }
+      if (held >= (this.holds.get(pos.ticket) || this.P.holdBars)) { await this.closeTicket(pos, 'Време'); continue; }
       // Процентно затваряне: вероятност срещу позицията × плаваща загуба ≥ лимит
       if (this.P.pctClose && prob && st.info) {
         const i = st.info;
@@ -331,6 +397,7 @@ class Session {
     if (!info.tradeAllowed) { why('block', 'Търговията по символа е забранена в MT5 (режимът не е „пълен“)'); return; }
     if (!(info.tickAge < STALE_TICK_SEC)) { why('block', 'Пазарът е затворен — последният тик е отпреди ' + Math.round(info.tickAge / 60) + ' мин'); return; }
     if (!this.account || !this.account.trade_allowed) { why('block', 'В MT5 е изключена алгоритмичната търговия („Algo Trading“) или сметката е само за четене'); return; }
+    if (isNN(this.model) && (!prob || !prob.buyPct)) { why('block', (st.nn && st.nn.msg) || 'Невронната мрежа още не е готова'); return; }
     if (!prob || !prob.buyPct) { why('block', 'Няма вероятност — малко свещи (' + arr.length + ', трябват ≥ 30)'); return; }
     if (!(info.contract > 0) || !(info.tickValue > 0) || !(info.tickSize > 0)) { why('block', 'MT5 не дава contract size / tick value за символа'); return; }
 
@@ -344,7 +411,11 @@ class Session {
       const closedT = st.lastBarTime;
       calcArr = iv > 3600 ? arr : arr.filter(c => c.time <= closedT);
       if (calcArr.length < 30) { why('block', 'Реверс: малко затворени свещи'); return; }
-      try {
+      if (isNN(this.model)) {
+        const r = this.nnProb(symbol, st, calcArr, calcArr.length - 1);
+        prob = r ? { time: calcArr[calcArr.length - 1].time, buyPct: r.buyPct, sellPct: 100 - r.buyPct } : null;
+        plan = r ? r.plan : null;
+      } else try {
         const W = Math.max(30, this.window());
         const win = (this.P.strictWindow && calcArr.length > W) ? calcArr.slice(calcArr.length - W) : calcArr;
         const vals = models.computeModelProbCore(win, this.model, { invert: this.contra, intervalSec: iv, lookback: W, onlyLast: true, tpMult: this.P.tpMult * this.P.alpha, slMult: this.P.slMult * this.P.alpha });
@@ -355,6 +426,7 @@ class Session {
       st.revHour = hourKey;
       probTxt = ' (часова проверка, Buy ' + prob.buyPct.toFixed(1) + '% / Sell ' + prob.sellPct.toFixed(1) + '%)';
     }
+    if (this.model === 12 && !plan) { why('wait', 'Невронната мрежа не вижда достатъчно сигурен шанс (под прага или непозната ситуация)' + probTxt); return; }
     const atrArr = models.computeATR(calcArr, 14);
     const atr = atrArr[atrArr.length - 1];
     const mid = (info.bid + info.ask) / 2;
@@ -369,7 +441,7 @@ class Session {
       spread: info.spread, marginPerUnit: info.margin1 > 0 ? info.margin1 / info.contract : 0
     };
     const w = {};
-    const dec = entryDecision(prob, atr, mid, equity, freeMargin, this.P, symbol, fx, spec, w);
+    const dec = entryDecision(prob, atr, mid, equity, freeMargin, this.P, symbol, fx, spec, w, this.model === 12 ? plan : null);
     if (!dec) {
       const weak = /^Сигналът е слаб/.test(w.reason || '');
       why(weak ? 'wait' : 'block', w.reason || 'Няма решение за вход');
@@ -417,6 +489,7 @@ class Session {
       const r = await mt5.call(this.agentId, 'order_open', {
         symbol, side: dec.dir, volume: dec.lots, sl, tp, magic: this.magic, comment: 'HEROS'
       }, 30000);
+      if (dec.hold > 0) this.holds.set(r.ticket, dec.hold);
       this.positions.set(r.ticket, {
         ticket: r.ticket, symbol, dir: dec.dir, lots: r.volume || dec.lots, entry: r.price || fill, sl, tp,
         profit: 0, swap: 0, commission: 0, openTime: nowSec(), price: r.price || fill, prob: dec.prob, buyPct: prob ? prob.buyPct : null, sellPct: prob ? prob.sellPct : null
@@ -562,6 +635,7 @@ class Session {
         minSpreadCost: (i.contract > 0 && i.vmin > 0 && i.tickSize > 0) ? i.spread * i.vmin * i.contract * ((i.tickValue / i.tickSize) / i.contract) : null,
         digits: i.digits, point: i.point, bid: i.bid, ask: i.ask, spread: i.spread, swapLong: i.swapLong, swapShort: i.swapShort,
         marketOpen: !!(st.info && i.tradeAllowed && i.tickAge < STALE_TICK_SEC),
+        nn: st.nn ? { training: st.nn.training, msg: st.nn.msg, trainedTo: st.nn.snap ? st.nn.snap.trainedTo : null, gen: st.nn.snap ? st.nn.snap.gen : null, edge: st.nn.snap && st.nn.snap.test ? st.nn.snap.test.edge : null, mode: this.P.nnMode } : null,
         lastBarTime: st.lastBarTime, prob: st.prob, probTime: st.probTime, probAt: st.probAt || 0, probHist: recentOf(st.hist, p => p[0], RECENT_SEC),
         candles: st.candles.slice(-800).map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })),
         markers: this.markers(sym).slice(-300)
@@ -605,6 +679,7 @@ class Session {
       symbols: this.symbols, interval: this.interval, model: this.model, contra: this.contra, P: this.P,
       status: this.status, createdAt: this.createdAt, startedAt: this.startedAt, updatedAt: this.updatedAt,
       startBalance: this.startBalance, peak: this.peak, maxDD: this.maxDD,
+      holds: [...this.holds.entries()],
       trades: this.trades,
       hist: Object.fromEntries(this.symbols.map(x => [x, this.state[x].hist])),
       equitySeries: this.equitySeries.map(p => [p.t, r2(p.equity), r2(p.balance), r2(p.floating)])
@@ -662,6 +737,7 @@ function restoreSession(obj) {
   s.startedAt = obj.startedAt || nowSec();
   s.updatedAt = obj.updatedAt || Date.now();
   s.startBalance = obj.startBalance != null ? obj.startBalance : null;
+  if (Array.isArray(obj.holds)) s.holds = new Map(obj.holds);
   s.peak = obj.peak || 0;
   s.maxDD = obj.maxDD || 0;
   s.equitySeries = (Array.isArray(obj.equitySeries) ? obj.equitySeries : []).map(p => Array.isArray(p) ? { t: p[0], equity: p[1], balance: p[2], floating: p[3] } : p);

@@ -295,8 +295,17 @@
                             <option value="6">Фурие</option>
                             <option value="7">RSI анализ</option>
                             <option value="8">Логистична 2</option>
+                            <option value="11">Логистична 3</option>
+                            <option value="12">Невронна мрежа (сама решава)</option>
+                            <option value="13">Невронна вероятност + общ алгоритъм</option>
                         </select>
                     </label>
+                </div>
+                <div class="contra" id="nnBox" style="display:none;grid-template-columns:1fr 1fr;gap:6px">
+                    <label class="f" title="Монте Карло учи реалния резултат на въображаеми позиции; TD учи стойност на състоянието">Учене<select id="inpNnMode"><option value="mc">Монте Карло</option><option value="td">TD</option></select></label>
+                    <label class="f" title="Колко свещи от MT5 се ползват за учене">История за учене (бара)<input id="inpNnTrainBars" type="number" value="8000" min="1000" max="30000" step="500"></label>
+                    <label class="f" title="Колко бара след последното обучение мрежата се преобучава сама">Преобучение на всеки (бара)<input id="inpNnEvery" type="number" value="1000" min="100" max="20000" step="100"></label>
+                    <div style="grid-column:1/-1;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn" type="button" onclick="loadNnSettings(true)">↧ Настройки от паметта (HERMES)</button><span class="note" id="nnNote" style="color:var(--text-dim)">Мрежата учи сама върху свещите от MT5, запазва паметта в brain/nn/ (git) и започва със знанията от HERMES, ако има такива за символа и интервала.</span></div>
                 </div>
                 <div class="contra" id="contraBox">
                     <label><input type="checkbox" id="c0"> Историческа</label>
@@ -530,8 +539,13 @@
             });
             symEl.addEventListener('input', syncChips);
             const mSel = document.getElementById('inpModel');
-            const updateContra = () => { document.getElementById('contraBox').style.display = parseInt(mSel.value, 10) === 5 ? 'grid' : 'none'; };
-            mSel.addEventListener('change', updateContra); updateContra();
+            const updateContra = () => {
+                const m = parseInt(mSel.value, 10);
+                document.getElementById('contraBox').style.display = m === 5 ? 'grid' : 'none';
+                document.getElementById('nnBox').style.display = (m === 12 || m === 13) ? 'grid' : 'none';
+            };
+            mSel.addEventListener('change', () => { updateContra(); const m = parseInt(mSel.value, 10); if (m === 12 || m === 13) loadNnSettings(false); }); updateContra();
+            window.updateNnBox = updateContra;
         })();
         loadAgents();
 
@@ -576,6 +590,30 @@
             r.readAsText(f);
         }
 
+        // Запазени настройки на невронната мрежа (HERMES ги записва в паметта brain/nn/<СИМВОЛ>_<интервал>.json).
+        async function loadNnSettings(manual) {
+            const note = document.getElementById('nnNote');
+            const sym = (document.getElementById('inpSymbols').value.split(',')[0] || '').trim();
+            const iv = document.getElementById('inpInterval').value;
+            if (!sym) { if (manual) note.textContent = 'Въведи MT5 символ, за да се търси запазена памет.'; return; }
+            try {
+                const r = await fetch('/api/nn/brain?symbol=' + encodeURIComponent(sym) + '&interval=' + encodeURIComponent(iv)).then(x => x.json());
+                const st = r && r.brain && r.brain.settings && r.brain.settings.hermes;
+                if (!st) { if (manual) note.textContent = 'Няма запазени настройки за ' + sym + ' ' + iv + ' (пусни симулация с невронна мрежа в HERMES).'; return; }
+                const set = (id, v) => { const el = document.getElementById(id); if (el && v != null && v !== '') el.value = v; };
+                const P = st.params || {}, N = st.nn || {};
+                set('inpNnMode', N.mode); set('inpNnTrainBars', N.trainBars); set('inpNnEvery', N.every);
+                set('inpAlpha', P.alpha); set('inpBuyTh', P.buyTh); set('inpSellTh', P.sellTh); set('inpMinEv', P.minEv);
+                set('inpTp', P.tpMult); set('inpSl', P.slMult); set('inpHold', P.holdBars); set('inpKelly', P.kellyF); set('inpMaxKelly', P.maxKelly);
+                if (P.pctClose != null) document.getElementById('inpPctClose').checked = !!P.pctClose;
+                set('inpPctCloseLimit', P.pctCloseLimit);
+                if (P.reversal != null) document.getElementById('inpReversal').checked = !!P.reversal;
+                if (P.reverse != null) document.getElementById('inpReverse').checked = !!P.reverse;
+                note.style.color = 'var(--accent-green)';
+                note.textContent = '✓ Заредени настройки от HERMES (' + new Date(st.savedAt).toLocaleString('bg-BG') + ', модел ' + st.model + ') за ' + sym + ' ' + iv;
+            } catch (e) { if (manual) note.textContent = 'Грешка: ' + e.message; }
+        }
+
         function readConfig() {
             const symbols = document.getElementById('inpSymbols').value.split(',').map(s => s.trim()).filter(Boolean);
             const contra = [0, 1, 2, 3, 4].map(i => document.getElementById('c' + i).checked);
@@ -605,7 +643,10 @@
                     pctCloseLimit: parseFloat(v('inpPctCloseLimit')) || 0,
                     reverse: document.getElementById('inpReverse').checked,
                     reversal: document.getElementById('inpReversal').checked,
-                    strictWindow: document.getElementById('inpStrictWindow').checked
+                    strictWindow: document.getElementById('inpStrictWindow').checked,
+                    nnMode: v('inpNnMode'),
+                    nnTrainBars: parseInt(v('inpNnTrainBars'), 10),
+                    nnEvery: parseInt(v('inpNnEvery'), 10)
                 }
             };
         }
@@ -698,6 +739,8 @@
             set('inpKelly', P.kellyF); set('inpMaxKelly', P.maxKelly);
             document.getElementById('inpReverse').checked = !!P.reverse;
             document.getElementById('inpReversal').checked = !!P.reversal;
+            set('inpNnMode', P.nnMode); set('inpNnTrainBars', P.nnTrainBars); set('inpNnEvery', P.nnEvery);
+            if (window.updateNnBox) window.updateNnBox();
             document.getElementById('inpStrictWindow').checked = !!P.strictWindow;
         }
 

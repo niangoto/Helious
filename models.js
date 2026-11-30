@@ -1282,6 +1282,37 @@ function nnApply(candles, c, snap, i) {
   return { buyPct, hyb, plan };
 }
 
+// Обучава върху свещите преди trainEnd и записва резултата в паметта (поколение, снимка, дневник).
+async function nnRecordLearn(candles, c, trainEnd, brain, o) {
+  brain.gen = (brain.gen || 0) + 1;
+  const r = await nnLearn(candles, c, trainEnd, { trainBars: o.trainBars, skipBar: o.skipBar, cfg: brain.cfg, mutations: o.mutations, seed: brain.gen, yieldFn: o.yieldFn, onProgress: o.onProgress });
+  if (!r.snap) { brain.gen--; return r; }
+  r.snap.gen = brain.gen;
+  const prevCfg = brain.cfg;
+  brain.cfg = r.snap.cfg;
+  brain.snapshots.push(r.snap);
+  brain.snapshots.sort((a, b) => a.trainedTo - b.trainedTo);
+  while (brain.snapshots.length > NN_MAX_SNAPSHOTS) brain.snapshots.shift();
+  brain.log.push({ gen: brain.gen, at: r.snap.at, from: r.snap.from, to: r.snap.trainedTo, samples: r.snap.samples, changedAlgorithm: JSON.stringify(prevCfg) !== JSON.stringify(r.snap.cfg), cfg: r.snap.cfg, test: r.snap.test, cands: r.cands.map(x => ({ cfg: x.cfg, edge: +x.edge.toFixed(4), n: x.n, score: +x.score.toFixed(4) })) });
+  while (brain.log.length > 60) brain.log.shift();
+  return r;
+}
+
+// Подготвя памет за даден режим (създава празна или нулира конфигурацията при смяна на режима).
+function nnPrepareBrain(brain, mode, symbol, interval) {
+  brain = brain || { version: 1, symbol: symbol || '', interval: interval || '', cfg: Object.assign({}, NN_DEFAULT_CFG), gen: 0, snapshots: [], log: [] };
+  if (!Array.isArray(brain.snapshots)) brain.snapshots = [];
+  if (!Array.isArray(brain.log)) brain.log = [];
+  if (!brain.cfg) brain.cfg = Object.assign({}, NN_DEFAULT_CFG);
+  if ((brain.cfg.mode || 'mc') !== mode) brain.cfg = Object.assign({}, NN_DEFAULT_CFG, { mode });
+  return brain;
+}
+
+// Най-новата снимка за режима (за живо ползване — HEROS).
+function nnLatestSnap(brain, mode) {
+  return (brain && brain.snapshots || []).filter(sn => ((sn.cfg && sn.cfg.mode) || 'mc') === mode).sort((a, b) => b.trainedTo - a.trainedTo)[0] || null;
+}
+
 // Ходом напред: за всеки сегмент от `every` бара (от fromIdx нататък) ползва последната снимка, обучена само с
 // данни до началото на сегмента; ако няма достатъчно прясна — обучава нова (и я записва в паметта).
 // opts: { brain, every, yieldFn, onProgress, symbol, interval }. Връща { series, brain, changed }.
@@ -1325,18 +1356,9 @@ async function nnWalkForward(candles, fromIdx, opts) {
     const stale = !snap || (tPrev - snap.trainedTo) / ivSec > fresh / 2;
     if (stale) {
       say({ type: 'learn-start', k: k + 1, total: segs.length, trainFrom: sg.trainFrom, trainTo: sg.trainTo });
-      brain.gen = (brain.gen || 0) + 1;
-      const r = await nnLearn(candles, c, sg.s, { trainBars: TB, skipBar: opts.skipBar, cfg: brain.cfg, mutations: firstLearn ? 2 : 1, seed: brain.gen, yieldFn: opts.yieldFn, onProgress: say });
+      const r = await nnRecordLearn(candles, c, sg.s, brain, { trainBars: TB, skipBar: opts.skipBar, mutations: firstLearn ? 2 : 1, yieldFn: opts.yieldFn, onProgress: say });
       firstLearn = false;
       if (r.snap) {
-        r.snap.gen = brain.gen;
-        const prevCfg = brain.cfg;
-        brain.cfg = r.snap.cfg;
-        brain.snapshots.push(r.snap);
-        brain.snapshots.sort((a, b) => a.trainedTo - b.trainedTo);
-        while (brain.snapshots.length > NN_MAX_SNAPSHOTS) brain.snapshots.shift();
-        brain.log.push({ gen: brain.gen, at: r.snap.at, from: r.snap.from, to: r.snap.trainedTo, samples: r.snap.samples, changedAlgorithm: JSON.stringify(prevCfg) !== JSON.stringify(r.snap.cfg), cfg: r.snap.cfg, test: r.snap.test, cands: r.cands.map(x => ({ cfg: x.cfg, edge: +x.edge.toFixed(4), n: x.n, score: +x.score.toFixed(4) })) });
-        while (brain.log.length > 60) brain.log.shift();
         info.learns++; info.lastSnap = r.snap;
         snap = r.snap;
         say({ type: 'learn-done', k: k + 1, total: segs.length, snap: r.snap, cands: r.cands });
@@ -1906,6 +1928,10 @@ if (typeof module !== 'undefined' && module.exports) {
     computeModelProbSeries,
     computeNeuralSeries,
     nnWalkForward,
+    nnRecordLearn,
+    nnPrepareBrain,
+    nnLatestSnap,
+    nnApply,
     nnContext,
     computeModelProbSeriesLive,
     computeModelProbCore,

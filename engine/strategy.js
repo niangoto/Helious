@@ -26,6 +26,9 @@ function normalizeParams(p) {
     pctClose: !!p.pctClose,                                  // процентно затваряне (вероятност срещу позицията)
     pctCloseLimit: Math.max(0, num(p.pctCloseLimit, 0)),     // лимит на очакваната загуба; 0 = загубата до SL
     reverse: !!p.reverse,
+    nnMode: p.nnMode === 'td' ? 'td' : 'mc',                 // невронна мрежа (модели 12/13): режим на учене
+    nnTrainBars: Math.min(30000, Math.max(1000, parseInt(p.nnTrainBars, 10) || 8000)),
+    nnEvery: Math.min(20000, Math.max(100, parseInt(p.nnEvery, 10) || 1000)),   // на колко бара се преобучава
     reversal: !!p.reversal                                   // „Реверс“: при обратен сигнал първо затваря позицията, после отваря обратната
   };
 }
@@ -35,7 +38,8 @@ function normalizeParams(p) {
 // equity = общ капитал (за рисковото правило); freeMargin = свободен маржин
 // (equity − вече заетия маржин) — позицията никога не надхвърля него.
 // fx = колко EUR е 1 единица от котираната валута (напр. USD→EUR ≈ 0.92).
-function entryDecision(prob, atr, entry, equity, freeMargin, P, symbol, fxIn, spec, why) {
+function entryDecision(prob, atr, entry, equity, freeMargin, P, symbol, fxIn, spec, why, plan) {
+  // `plan` (модел 12, невронна мрежа): { dir, tpMult, slMult, hold } — мрежата сама избира посока, TP/SL и време; риск = maxKelly.
   // `why` (по избор) — обект, в който се записва причината за отказ: why.reason (текст).
   const no = (text) => { if (why) why.reason = text; return null; };
   const n2 = (v) => (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2));
@@ -49,8 +53,8 @@ function entryDecision(prob, atr, entry, equity, freeMargin, P, symbol, fxIn, sp
   const buyPct = prob.buyPct, sellPct = prob.sellPct;
   const alpha = P.alpha;
 
-  const tpDist = P.tpMult * alpha * atr;
-  const slDist = P.slMult * alpha * atr;
+  const tpDist = plan ? plan.tpMult * atr : P.tpMult * alpha * atr;
+  const slDist = plan ? plan.slMult * atr : P.slMult * alpha * atr;
   const gain = tpDist;
   const loss = slDist;
   if (gain <= 0 || loss <= 0) return no('TP/SL множителите дават 0');
@@ -62,7 +66,8 @@ function entryDecision(prob, atr, entry, equity, freeMargin, P, symbol, fxIn, sp
   const sellPmin = 50 + (P.sellTh - 50) / alpha;
 
   let dir = null;
-  if (buyPct >= buyPmin && evLong > P.minEv) dir = 'BUY';
+  if (plan) dir = plan.dir;
+  else if (buyPct >= buyPmin && evLong > P.minEv) dir = 'BUY';
   else if (sellPct >= sellPmin && evShort > P.minEv) dir = 'SELL';
   if (!dir) {
     return no('Сигналът е слаб — рискът не е причина: Buy ' + buyPct.toFixed(1) + '% / Sell ' + sellPct.toFixed(1) +
@@ -73,10 +78,10 @@ function entryDecision(prob, atr, entry, equity, freeMargin, P, symbol, fxIn, sp
   const p = dir === 'BUY' ? pRise : pFall;
   const q = 1 - p;
   const b = gain / loss;
-  const fStar = p - q / b;
+  const fStar = plan ? 1 : p - q / b;
   if (!(fStar > 0)) return no('Сигналът ' + dir + ' има праг, но Кели ≤ 0 при R:R ' + b.toFixed(2) + ' — няма преимущество');
 
-  const f = Math.min(fStar * P.kellyF * alpha, P.maxKelly);
+  const f = plan ? P.maxKelly : Math.min(fStar * P.kellyF * alpha, P.maxKelly);
   if (!(f > 0)) return no('Кели дава риск 0');
 
   if (!spec || !(spec.contract > 0)) return no('Няма спецификация на символа от MT5');
@@ -95,7 +100,7 @@ function entryDecision(prob, atr, entry, equity, freeMargin, P, symbol, fxIn, sp
   lots = Math.round(lots * 1e8) / 1e8;
   const finalUnits = lots * spec.contract;
 
-  if (P.reverse) dir = dir === 'BUY' ? 'SELL' : 'BUY';
+  if (P.reverse && !plan) dir = dir === 'BUY' ? 'SELL' : 'BUY';
 
   const spread = Math.max(0, spec.spread || 0);
   const nearest = Math.min(tpDist, slDist);
@@ -123,7 +128,7 @@ function entryDecision(prob, atr, entry, equity, freeMargin, P, symbol, fxIn, sp
   return {
     dir, entry, lots, contract: spec.contract, units: finalUnits,
     notional, notionalQuote, margin, tp, sl, atr, tpDist, slDist, prob: probPct,
-    spreadCost, fillShift: 0, fx, forcedMin, riskCost, riskAllowed: riskAmount
+    spreadCost, fillShift: 0, fx, forcedMin, riskCost, riskAllowed: riskAmount, hold: plan ? plan.hold : null
   };
 }
 

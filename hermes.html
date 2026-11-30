@@ -1796,7 +1796,8 @@
             updateLoadedFilesBar();
             updateMinLotSpreadHint();
             toggleSymbolSearch(false);
-            // Взема мин. обем/спред от Binance (ако има), после пуска симулацията.
+            // Взема мин. обем/спред от MT5/Binance (ако има), после пуска симулацията.
+            try { await nnRestoreSettings(true); } catch (e) { }
             await autoFillInstrument();
             runSimulation();
         }
@@ -3566,6 +3567,23 @@
             const el = document.getElementById('nnPanel'); if (!el) return;
             el.style.display = html ? 'block' : 'none'; el.innerHTML = html || '';
         }
+        // Връща запазените настройки на мрежата за текущия символ/интервал (ако има) — полетата и модела.
+        let nnRestoredKey = '';
+        async function nnRestoreSettings(force) {
+            const selM = parseInt((document.getElementById('inpModel') || {}).value, 10);
+            if (selM !== 12 && selM !== 13) return;
+            const iv = (document.getElementById('inpInterval') || {}).value || '5m';
+            const key = currentSymbol + '|' + iv + '|' + selM;
+            if (!force && nnRestoredKey === key) return;
+            nnRestoredKey = key;
+            delete nnBrainCache[currentSymbol + '|' + iv];
+            const b = await nnLoadBrain(currentSymbol, iv);
+            const st = b && b.settings && b.settings.hermes;
+            if (!st || !st.fields) return;
+            applySettingsFields(st.fields);
+            if (typeof updateMinLotSpreadHint === 'function') updateMinLotSpreadHint();
+            nnPanel('<b>🧠 Невронна мрежа</b><br>Заредени запазени настройки за ' + currentSymbol + ' ' + iv + ' (от ' + nnFmtT(Date.parse(st.savedAt) / 1000) + '). Промените им и пусни — новите се запазват.');
+        }
         async function runNeuralSelfLearning(candles, interval, P, fromIdx, hybrid) {
             const sym = currentSymbol;
             const brain = await nnLoadBrain(sym, interval);
@@ -3594,7 +3612,15 @@
                 }
             });
             const inf = res.series.info;
-            if (res.changed) {
+            // Запазваме настройките на мрежата (и общите за вземане на решения) в паметта — за следващите пускания и за HEROS.
+            const NN_FIELD_IDS = ['inpNnMode', 'inpNnTrainBars', 'inpNnEvery', 'inpAlpha', 'inpBuyTh', 'inpSellTh', 'inpMinEv', 'inpTp', 'inpSl', 'inpHold', 'inpKelly', 'inpMaxKelly', 'inpPctClose', 'inpPctCloseLimit', 'inpReversal', 'inpReverse', 'inpLookback', 'inpMinLot', 'inpMinLotUnit', 'inpMinLotSpread', 'inpSpreadUnit', 'inpLev'];
+            const fieldsNow = {};
+            for (const id of NN_FIELD_IDS) { const el = document.getElementById(id); if (el) fieldsNow[id] = (el.type === 'checkbox') ? !!el.checked : el.value; }
+            const prevSet = res.brain.settings && res.brain.settings.hermes;
+            const newSet = { savedAt: new Date().toISOString(), model: currentModel, nn: { mode: P.nnMode, trainBars: P.nnTrainBars, every: P.nnEvery }, params: { alpha: P.alpha, buyTh: P.buyTh, sellTh: P.sellTh, minEv: P.minEv, tpMult: P.tpMult, slMult: P.slMult, holdBars: P.holdBars, kellyF: P.kellyF, maxKelly: P.maxKelly, pctClose: P.pctClose, pctCloseLimit: P.pctCloseLimit, reversal: P.reversal, reverse: P.reverse }, fields: fieldsNow };
+            const setChanged = !prevSet || JSON.stringify(prevSet.fields) !== JSON.stringify(fieldsNow) || prevSet.model !== currentModel;
+            if (setChanged) res.brain.settings = Object.assign({}, res.brain.settings || {}, { hermes: newSet });
+            if (res.changed || setChanged) {
                 nnBrainCache[sym + '|' + interval] = res.brain;
                 try {
                     const r = await fetch('/api/nn/brain', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ symbol: sym, interval, brain: res.brain }) }).then(x => x.json());
@@ -6078,6 +6104,7 @@
             mSel.addEventListener('change', () => {
                 document.getElementById('hModelBadge').textContent = modelNames[parseInt(mSel.value, 10)];
                 updateContraVisibility();
+                nnRestoreSettings(false).catch(() => { });
                 // Смяната на модела прави старите вероятности (probs) невалидни —
                 // sweep-ът иначе би варирал върху друг модел.
                 lastSim = null;
