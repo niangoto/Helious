@@ -3563,7 +3563,9 @@
             nnBrainCache[key] = b;
             return b;
         }
+        let nnSilent = false;
         function nnPanel(html) {
+            if (nnSilent) return;
             const el = document.getElementById('nnPanel'); if (!el) return;
             el.style.display = html ? 'block' : 'none'; el.innerHTML = html || '';
         }
@@ -3619,7 +3621,8 @@
             for (const id of NN_FIELD_IDS) { const el = document.getElementById(id); if (el) fieldsNow[id] = (el.type === 'checkbox') ? !!el.checked : el.value; }
             const prevSet = res.brain.settings && res.brain.settings.hermes;
             const newSet = { savedAt: new Date().toISOString(), model: currentModel, nn: { mode: P.nnMode, trainBars: P.nnTrainBars, every: P.nnEvery }, params: { alpha: P.alpha, buyTh: P.buyTh, sellTh: P.sellTh, minEv: P.minEv, tpMult: P.tpMult, slMult: P.slMult, holdBars: P.holdBars, kellyF: P.kellyF, maxKelly: P.maxKelly, pctClose: P.pctClose, pctCloseLimit: P.pctCloseLimit, reversal: P.reversal, reverse: P.reverse }, fields: fieldsNow };
-            const setChanged = !prevSet || JSON.stringify(prevSet.fields) !== JSON.stringify(fieldsNow) || prevSet.model !== currentModel;
+            let setChanged = !prevSet || JSON.stringify(prevSet.fields) !== JSON.stringify(fieldsNow) || prevSet.model !== currentModel;
+            if (nnSilent) { setChanged = false; res.changed = false; }
             if (setChanged) res.brain.settings = Object.assign({}, res.brain.settings || {}, { hermes: newSet });
             if (res.changed || setChanged) {
                 nnBrainCache[sym + '|' + interval] = res.brain;
@@ -3972,13 +3975,17 @@
             inpBudget: 'budget', inpLev: 'leverage', inpAlpha: 'alpha', inpBuyTh: 'buyTh',
             inpSellTh: 'sellTh', inpMinEv: 'minEv', inpTp: 'tpMult', inpSl: 'slMult',
             inpHold: 'holdBars', inpKelly: 'kellyF', inpMaxKelly: 'maxKelly',
-            inpMinLot: 'minLot', inpMinLotSpread: 'minLotSpread', inpLookback: 'lookback'
+            inpMinLot: 'minLot', inpMinLotSpread: 'minLotSpread', inpLookback: 'lookback',
+            inpNnTrainBars: 'nnTrainBars', inpNnEvery: 'nnEvery'
         };
+        // Фактори, които променят вероятностите (изискват преизчисляване): поглед назад и параметрите на учене на мрежата.
+        const PROB_KEYS = ['lookback', 'nnTrainBars', 'nnEvery'];
         const SWEEP_LABELS = {
             inpBudget: 'Бюджет', inpLev: 'Леверидж', inpAlpha: 'Риск (α)', inpBuyTh: 'Buy праг',
             inpSellTh: 'Sell праг', inpMinEv: 'Мин. EV', inpTp: 'TP = ×ATR', inpSl: 'SL = ×ATR',
             inpHold: 'Времево затваряне', inpKelly: 'Кели (част)', inpMaxKelly: 'Кели макс.',
-            inpMinLot: 'Мин. обем', inpMinLotSpread: 'Спред на мин. обем', inpLookback: 'Поглед назад'
+            inpMinLot: 'Мин. обем', inpMinLotSpread: 'Спред на мин. обем', inpLookback: 'Поглед назад',
+            inpNnTrainBars: 'История за учене (мрежа)', inpNnEvery: 'Преобучение на всеки (мрежа)'
         };
         let pickingParam = false, sweepCancel = false, sweepMode = false, sweepActive = false, sweepPaused = false, lastSim = null;
         // Промяна на настройка НЕ пуска автоматично симулация — само отбелязваме,
@@ -4274,12 +4281,14 @@
         // Вероятности за конкретен „поглед назад“ (същите данни/модел/интервал).
         // Нужно е, защото lookback влияе на модела, а sweep-ът иначе ползва
         // предварително сметнатите probs от базовата симулация.
-        async function computeSweepProbs(candles, interval, lookback, progressCb, fromIdx, grow) {
+        async function computeSweepProbs(candles, interval, lookback, progressCb, fromIdx, grow, key, nnVal) {
             // Същото бързо причинно изчисление (без пре-изчисляване по бар).
             // „Променлив поглед“ вече се управлява от auto-оптимизацията, затова
             // при ръчна чувствителност ползваме фиксиран lookback.
-            const sp = lastSim && lastSim.params;
-            return computeProbsForRun(candles, interval, lookback, sp, fromIdx);
+            let sp = lastSim && lastSim.params;
+            if (key === 'nnTrainBars' || key === 'nnEvery') { sp = Object.assign({}, sp); sp[key] = nnVal; }
+            nnSilent = true;   // при чувствителност мрежата не пише в панела и не записва настройки
+            try { return await computeProbsForRun(candles, interval, lookback, sp, fromIdx); } finally { nnSilent = false; }
         }
 
         async function runSweep(inputId, key) {
@@ -4324,13 +4333,13 @@
                     let val = (baseVal === 0) ? pct : baseVal * (1 + pct / 100);
                     if (isFinite(minV)) val = Math.max(minV, val);
                     if (isFinite(maxV)) val = Math.min(maxV, val);
-                    if (key === 'lookback') val = Math.round(val);
+                    if (key === 'lookback' || key === 'nnTrainBars' || key === 'nnEvery') val = Math.round(val);
                     const P2 = Object.assign({}, baseP);
                     P2[key] = val;
                     // Lookback променя вероятностите → преизчисляваме ги за тази
                     // стойност; за другите фактори ползваме базовите probs.
-                    const useProbs = (key === 'lookback')
-                        ? await computeSweepProbs(candles, interval, val, (i, n, w) => { if (info) info.textContent = 'Преизчисляване за поглед ' + w + ': бар ' + (i + 1) + '/' + n + '...'; }, startIdx, baseP.lookbackGrow)
+                    const useProbs = PROB_KEYS.includes(key)
+                        ? await computeSweepProbs(candles, interval, key === 'lookback' ? val : baseP.lookback, (i, n, w) => { if (info) info.textContent = 'Преизчисляване (' + label + ' = ' + val + '): бар ' + (i + 1) + '/' + n + '...'; }, startIdx, baseP.lookbackGrow, key, val)
                         : probs;
                     let r = null;
                     try { r = await simulate(candles, atrSeries, useProbs, P2, interval, startIdx, true); } catch (err) { r = null; }
@@ -4413,7 +4422,7 @@
                     let v = (baseVal === 0) ? pct : baseVal * (1 + pct / 100);
                     if (isFinite(minV)) v = Math.max(minV, v);
                     if (isFinite(maxV)) v = Math.min(maxV, v);
-                    if (key === 'lookback') v = Math.round(v);
+                    if (key === 'lookback' || key === 'nnTrainBars' || key === 'nnEvery') v = Math.round(v);
                     values.push(v);
                 }
                 return { key, inputId, label: SWEEP_LABELS[inputId] || key, values, baseVal };
@@ -4440,13 +4449,22 @@
                 // Ако „Поглед назад“ е сред факторите, вероятностите се различават
                 // за всяка негова стойност → преизчисляваме ги веднъж на стойност
                 // (кеш), а не за всяка комбинация.
-                const lbDim = dims.findIndex(d => d.key === 'lookback');
+                const pDims = dims.map((d, k) => PROB_KEYS.includes(d.key) ? k : -1).filter(k => k >= 0);
                 const probsCache = new Map();
-                const getProbs = async (lb) => {
-                    if (lbDim < 0) return probs;
-                    const k = Math.round(lb);
+                const getProbs = async (vals) => {
+                    if (!pDims.length) return probs;
+                    const k = pDims.map(q => dims[q].key + '=' + Math.round(vals[q])).join('|');
                     if (probsCache.has(k)) return probsCache.get(k);
-                    const p = await computeSweepProbs(candles, interval, k, (i, n, w) => { if (info) info.textContent = 'Преизчисляване за поглед ' + w + ': бар ' + (i + 1) + '/' + n + '...'; }, startIdx, baseP.lookbackGrow);
+                    const li = pDims.find(q => dims[q].key === 'lookback');
+                    let p = null;
+                    // за няколко прозореца на мрежата — последователно: ползваме първия nn фактор за подаване, останалите през P
+                    const nnD = pDims.filter(q => dims[q].key !== 'lookback');
+                    const savedP = lastSim.params;
+                    lastSim.params = Object.assign({}, savedP);
+                    for (const q of nnD) lastSim.params[dims[q].key] = Math.round(vals[q]);
+                    try {
+                        p = await computeSweepProbs(candles, interval, li != null ? Math.round(vals[li]) : baseP.lookback, (i, n, w) => { if (info) info.textContent = 'Преизчисляване: бар ' + (i + 1) + '/' + n + '...'; }, startIdx, baseP.lookbackGrow);
+                    } finally { lastSim.params = savedP; }
                     probsCache.set(k, p);
                     return p;
                 };
@@ -4467,7 +4485,7 @@
                     const P2 = Object.assign({}, baseP);
                     const vals = new Array(dims.length);
                     for (let d = 0; d < dims.length; d++) { const v = dims[d].values[idx[d]]; P2[dims[d].key] = v; vals[d] = v; }
-                    const useProbs = await getProbs(lbDim >= 0 ? vals[lbDim] : baseP.lookback);
+                    const useProbs = await getProbs(vals);
                     let r = null;
                     try { r = await simulate(candles, atrSeries, useProbs, P2, interval, startIdx, true); } catch (err) { r = null; }
                     if (r && r.cancelled) break;

@@ -1184,7 +1184,10 @@
                     const w = lastState.symbols[k].why;
                     if (!w) return `<div class="w info"><b>${k}</b> <span class="lvl">инфо</span>Още няма оценка…</div>`;
                     const ago = Math.max(0, Math.round(Date.now() / 1000 - w.time));
-                    return `<div class="w ${w.level}"><b>${k}</b> <span class="lvl">${LV[w.level] || ''}</span>${esc(w.text)} <span style="color:var(--text-dim)">· преди ${ago}с</span></div>`;
+                    const nn = lastState.symbols[k].nn;
+                    const fd = t => new Date(t * 1000).toLocaleString('bg-BG', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+                    const nnTxt = nn ? `<div style="color:var(--text-dim);font-size:11px;margin-top:3px">🧠 Мрежа (${nn.mode === 'td' ? 'TD' : 'Монте Карло'}): ${nn.training ? '⏳ обучава се…' : (nn.trainedTo ? 'учена от <b>' + fd(nn.trainFrom) + '</b> до <b>' + fd(nn.trainedTo) + '</b> (' + nn.samples + ' примера' + (nn.cfg ? ', ' + nn.cfg.H1 + '→' + nn.cfg.H2 + ', време ' + nn.cfg.hold : '') + ')' : esc(nn.msg || 'няма обучена мрежа'))}${nn.settingsFrom ? ' · настройки от HERMES' + (nn.settingsFrom !== true ? ' (' + new Date(nn.settingsFrom).toLocaleString('bg-BG') + ')' : '') : ''}</div>` : '';
+                    return `<div class="w ${w.level}"><b>${k}</b> <span class="lvl">${LV[w.level] || ''}</span>${esc(w.text)} <span style="color:var(--text-dim)">· преди ${ago}с</span>${nnTxt}</div>`;
                 }).join('');
             }
             const q = document.getElementById('symQuotes');

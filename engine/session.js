@@ -16,7 +16,10 @@ const db = require('../db');
 const mt5 = require('./mt5');
 const { normalizeParams, entryDecision } = require('./strategy');
 const brainStore = require('../brain-store');
-const isNN = (m) => m === 12 || m === 13;   // 12 = невронна (сама решава), 13 = вероятност от невронна + общата логика
+const isNN = (m) => m === 12 || m === 13;
+const isCryptoSym = (s) => /(BTC|ETH|SOL|XRP|LTC|DOGE|ADA|BNB|DOT|AVAX|LINK|MATIC|TRX)/i.test(String(s));
+// Свещи при затворен пазар (събота/неделя за не-крипто) не влизат в обучението — като в Hermes.
+const marketClosedBar = (sym) => isCryptoSym(sym) ? null : ((t) => { const d = new Date(t * 1000).getUTCDay(); return d === 0 || d === 6; });   // 12 = невронна (сама решава), 13 = вероятност от невронна + общата логика
 
 const IV_SEC = { '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '1d': 86400 };
 const WINDOW = 3000;          // свещи за модела/ATR
@@ -300,7 +303,7 @@ class Session {
       (async () => {
         try {
           const c = models.nnContext(candles);
-          const r = await models.nnRecordLearn(candles, c, candles.length, nn.brain, { trainBars: this.P.nnTrainBars, mutations: 2, yieldFn: () => new Promise(res => setImmediate(res)) });
+          const r = await models.nnRecordLearn(candles, c, candles.length, nn.brain, { trainBars: this.P.nnTrainBars, skipBar: marketClosedBar(symbol), mutations: 2, yieldFn: () => new Promise(res => setImmediate(res)) });
           if (r.snap) {
             nn.snap = r.snap; nn.ctxKey = '';
             nn.brain.settings = Object.assign({}, nn.brain.settings || {}, { heros: { at: new Date().toISOString(), mode, trainBars: this.P.nnTrainBars, every: this.P.nnEvery, model: this.model } });
@@ -635,7 +638,7 @@ class Session {
         minSpreadCost: (i.contract > 0 && i.vmin > 0 && i.tickSize > 0) ? i.spread * i.vmin * i.contract * ((i.tickValue / i.tickSize) / i.contract) : null,
         digits: i.digits, point: i.point, bid: i.bid, ask: i.ask, spread: i.spread, swapLong: i.swapLong, swapShort: i.swapShort,
         marketOpen: !!(st.info && i.tradeAllowed && i.tickAge < STALE_TICK_SEC),
-        nn: st.nn ? { training: st.nn.training, msg: st.nn.msg, trainedTo: st.nn.snap ? st.nn.snap.trainedTo : null, gen: st.nn.snap ? st.nn.snap.gen : null, edge: st.nn.snap && st.nn.snap.test ? st.nn.snap.test.edge : null, mode: this.P.nnMode } : null,
+        nn: st.nn ? { training: st.nn.training, msg: st.nn.msg, trainFrom: st.nn.snap ? st.nn.snap.from : null, samples: st.nn.snap ? st.nn.snap.samples : null, cfg: st.nn.snap ? st.nn.snap.cfg : null, proven: st.nn.snap ? !!st.nn.snap.proven : null, settingsFrom: this.nnSettingsFrom || null, trainedTo: st.nn.snap ? st.nn.snap.trainedTo : null, gen: st.nn.snap ? st.nn.snap.gen : null, edge: st.nn.snap && st.nn.snap.test ? st.nn.snap.test.edge : null, mode: this.P.nnMode } : null,
         lastBarTime: st.lastBarTime, prob: st.prob, probTime: st.probTime, probAt: st.probAt || 0, probHist: recentOf(st.hist, p => p[0], RECENT_SEC),
         candles: st.candles.slice(-800).map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })),
         markers: this.markers(sym).slice(-300)
@@ -777,7 +780,24 @@ async function createSession(config) {
   if (!mt5.isOnline(config.agentId)) throw new Error('MT5 агентът е офлайн — стартирай mt5-agent.py на Windows компютъра.');
   loaded = true;
   const id = crypto.randomBytes(6).toString('hex');
+  let nnFrom = null;
+  if (config.model === 12 || config.model === 13) {
+    // Запазените в HERMES настройки за символа/интервала се прилагат автоматично при старт.
+    try {
+      const sym0 = (Array.isArray(config.symbols) ? config.symbols[0] : '') || '';
+      const b = brainStore.load(String(sym0).trim(), config.interval);
+      const st = b && b.settings && b.settings.hermes;
+      if (st && st.params) {
+        const keep = ['budget', 'maxPositions', 'maxSpreadFrac', 'skipNegSwap', 'leverage'];
+        const base = config.params || {};
+        const over = Object.assign({}, st.params, st.nn || {});
+        config = Object.assign({}, config, { params: Object.assign({}, base, over, Object.fromEntries(keep.filter(k => k in base).map(k => [k, base[k]]))) });
+        nnFrom = st.savedAt || true;
+      }
+    } catch (e) { /* без настройки */ }
+  }
   const s = new Session(id, config);
+  s.nnSettingsFrom = nnFrom;
   if (!s.symbols.length) throw new Error('Въведи поне един MT5 символ.');
   // Проверка, че символите съществуват в MT5 и сметката е готова за търговия.
   const snap = await s.fetchSnapshot();
