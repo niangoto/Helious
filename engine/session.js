@@ -17,9 +17,9 @@ const mt5 = require('./mt5');
 const { normalizeParams, entryDecision } = require('./strategy');
 const brainStore = require('../brain-store');
 const isNN = (m) => m === 12 || m === 13;
-const isCryptoSym = (s) => /(BTC|ETH|SOL|XRP|LTC|DOGE|ADA|BNB|DOT|AVAX|LINK|MATIC|TRX)/i.test(String(s));
+const isCryptoSym = (s) => { const u = String(s || '').toUpperCase().trim(); return /(USDT|USDC|BUSD|FDUSD|TUSD)$/.test(u) || /^(BTC|ETH|SOL)(USD)?$/.test(u); };   // като isCrypto в Hermes
 // Свещи при затворен пазар (събота/неделя за не-крипто) не влизат в обучението — като в Hermes.
-const marketClosedBar = (sym) => isCryptoSym(sym) ? null : ((t) => { const d = new Date(t * 1000).getUTCDay(); return d === 0 || d === 6; });   // 12 = невронна (сама решава), 13 = вероятност от невронна + общата логика
+const marketClosedBar = (sym) => isCryptoSym(sym) ? null : ((t) => { const d = new Date(t * 1000).getDay(); return d === 0 || d === 6; });   // 12 = невронна (сама решава), 13 = вероятност от невронна + общата логика
 
 const IV_SEC = { '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '1d': 86400 };
 const WINDOW = 3000;          // свещи за модела/ATR
@@ -99,12 +99,15 @@ class Session {
     this._lastPersist = 0;
   }
 
+  // Пред-история преди началото на „симулацията“ — като в Hermes: max(300, lookback, nnTrainBars).
+  nnPre() { return Math.max(300, this.P.lookback || 0, this.P.nnTrainBars || 0); }
+
   window() { return this.P.lookback || WINDOW; }
   // Колко свещи се теглят/пазят. Като в HERMES при изключена „Само прозорец назад“:
   // max(3000, lookback) + lookback (допълнителна история пред прозореца за статистиката);
   // индикаторите се смятат върху цялата серия. При включена — само `lookback` (+ малък запас).
   histLen() {
-    if (isNN(this.model)) return Math.min(40000, this.P.nnTrainBars + 400);   // невронна: свещи за обучение
+    if (isNN(this.model)) return Math.min(40000, this.nnPre() + 400);   // невронна: свещи за обучение (като пред-историята в Hermes)
     const L = this.window();
     return this.P.strictWindow ? L : Math.min(40000, Math.max(3000, L) + L);
   }
@@ -161,7 +164,7 @@ class Session {
         const first = add[0].time;
         let keep = st.candles.filter(c => c.time < first);
         if (d.candles_full) keep = [];
-        st.candles = keep.concat(add).slice(-(this.histLen() + 50));
+        st.candles = keep.concat(add).slice(-((isNN(this.model) ? 40000 : this.histLen()) + 50));   // невронна: серията не се реже, за да остане началото ѝ (контекстът) постоянно
         const iv = IV_SEC[this.interval];
         const arr = st.candles, last = arr[arr.length - 1];
         const closed = (last.time + iv) <= nowSec() ? last : (arr[arr.length - 2] || last);
@@ -293,11 +296,19 @@ class Session {
       nn.brain = models.nnPrepareBrain(null, mode, symbol, this.interval);   // без снимки от файла — като Hermes
       nn.snap = null; nn.segTime = 0; nn.learns = 0; nn.probKey = ''; nn.prob = null;
     }
-    const arr = st.candles;
-    const closedN = (arr.length && arr[arr.length - 1].time + iv <= nowSec()) ? arr.length : arr.length - 1;   // затворените свещи
+    let arr = st.candles;
+    const closedCount = (a) => (a.length && a[a.length - 1].time + iv <= nowSec()) ? a.length : a.length - 1;   // затворените свещи
+    // Серията започва от постоянно начало (baseTime = пред-историята преди старта), като в Hermes — индикаторите и контекстът не „се плъзгат“.
+    if (nn.baseTime) { const o = arr.findIndex(c => c.time >= nn.baseTime); if (o > 0) arr = arr.slice(o); }
+    let closedN = closedCount(arr);
     if (closedN < 700) { nn.msg = 'Малко свещи за обучение (' + closedN + ', трябват ≥ 700)'; return nn; }
+    if (!nn.segTime) {   // началото на „симулацията“ = първата свещ след последната затворена при старт
+      nn.segTime = arr[closedN - 1].time + iv;
+      const bi = Math.max(0, closedN - this.nnPre());
+      nn.baseTime = arr[bi].time;
+      if (bi > 0) { arr = arr.slice(bi); closedN = closedCount(arr); }
+    }
     const lastClosedT = arr[closedN - 1].time;
-    if (!nn.segTime) nn.segTime = lastClosedT + iv;   // началото на „симулацията“ = първата свещ след последната затворена при старт
     let segIdx = arr.findIndex(c => c.time >= nn.segTime);
     if (segIdx < 0) segIdx = arr.length;
     const every = this.P.nnEvery;
