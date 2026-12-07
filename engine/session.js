@@ -281,55 +281,63 @@ class Session {
     return st.nn;
   }
 
+  // Ходом напред като в HERMES (`nnWalkForward`): учи се отначало при старта на сесията върху свещите ПРЕДИ нея
+  // (първо обучение: 3 кандидата, поколение 1), после преобучение на всеки `nnEvery` бара (2 кандидата, само със
+  // затворени свещи до началото на сегмента). Вероятността се смята ВЕДНЪЖ на затворена свещ (не на всеки tick).
   nnEnsure(symbol, st) {
     const nn = this.nnState(symbol, st);
     const mode = this.P.nnMode;
     const iv = IV_SEC[this.interval];
     if (!nn.loaded) {
       nn.loaded = true;
-      try { nn.brain = brainStore.load(symbol, this.interval); } catch (e) { nn.brain = null; }
-      nn.brain = models.nnPrepareBrain(nn.brain, mode, symbol, this.interval);
-      nn.snap = models.nnLatestSnap(nn.brain, mode);
+      nn.brain = models.nnPrepareBrain(null, mode, symbol, this.interval);   // без снимки от файла — като Hermes
+      nn.snap = null; nn.segTime = 0; nn.learns = 0; nn.probKey = ''; nn.prob = null;
     }
     const arr = st.candles;
     const closedN = (arr.length && arr[arr.length - 1].time + iv <= nowSec()) ? arr.length : arr.length - 1;   // затворените свещи
     if (closedN < 700) { nn.msg = 'Малко свещи за обучение (' + closedN + ', трябват ≥ 700)'; return nn; }
     const lastClosedT = arr[closedN - 1].time;
-    const stale = !nn.snap || (lastClosedT - nn.snap.trainedTo) / iv > this.P.nnEvery;
-    if (stale && !nn.training && Date.now() - nn.lastTry > 300000) {
+    if (!nn.segTime) nn.segTime = lastClosedT + iv;   // началото на „симулацията“ = първата свещ след последната затворена при старт
+    let segIdx = arr.findIndex(c => c.time >= nn.segTime);
+    if (segIdx < 0) segIdx = arr.length;
+    const every = this.P.nnEvery;
+    let trainEnd = 0;
+    if (!nn.snap) trainEnd = Math.min(segIdx, closedN);
+    else if (every > 0 && closedN >= segIdx + every && !nn.training) { trainEnd = segIdx + every; }
+    if (trainEnd >= 700 && !nn.training && Date.now() - (nn.lastTry || 0) > (nn.snap ? 0 : 60000)) {
       nn.training = true; nn.lastTry = Date.now();
-      nn.msg = 'Невронната мрежа се обучава върху ' + closedN + ' свещи от MT5...';
-      const candles = arr.slice(0, closedN);
+      nn.msg = 'Невронната мрежа се обучава върху ' + trainEnd + ' свещи от MT5...';
+      const candles = arr.slice(0, trainEnd);
+      const nextSegTime = trainEnd < arr.length ? arr[trainEnd].time : lastClosedT + iv;
       (async () => {
         try {
           const c = models.nnContext(candles);
-          const r = await models.nnRecordLearn(candles, c, candles.length, nn.brain, { trainBars: this.P.nnTrainBars, skipBar: marketClosedBar(symbol), mutations: 2, yieldFn: () => new Promise(res => setImmediate(res)) });
-          if (r.snap) {
-            nn.snap = r.snap; nn.ctxKey = '';
-            nn.brain.settings = Object.assign({}, nn.brain.settings || {}, { heros: { at: new Date().toISOString(), mode, trainBars: this.P.nnTrainBars, every: this.P.nnEvery, model: this.model } });
-            try { brainStore.save(symbol, this.interval, nn.brain); } catch (e) { console.error('[nn] запис:', e.message); }
-            nn.msg = '';
-          } else nn.msg = 'Обучението не успя: ' + (r.reason || '?');
+          const r = await models.nnRecordLearn(candles, c, candles.length, nn.brain, { trainBars: this.P.nnTrainBars, skipBar: marketClosedBar(symbol), mutations: nn.learns === 0 ? 2 : 1, yieldFn: () => new Promise(res => setImmediate(res)) });
+          if (r.snap) { nn.snap = r.snap; nn.learns++; nn.segTime = nextSegTime; nn.probKey = ''; nn.msg = ''; }
+          else nn.msg = 'Обучението не успя: ' + (r.reason || '?');
         } catch (e) { nn.msg = 'Грешка при обучението: ' + e.message; console.error('[nn]', e); }
         nn.training = false;
       })();
     }
-    if (!nn.snap) nn.msg = nn.training ? 'Невронната мрежа се обучава (първо обучение)...' : (nn.msg || 'Няма обучена мрежа');
+    if (!nn.snap) { nn.msg = nn.training ? 'Невронната мрежа се обучава (първо обучение)...' : (nn.msg || 'Няма обучена мрежа'); return nn; }
+    // Вероятност за последната затворена свещ — веднъж на свещ (и след ново обучение).
+    const key = closedN + '|' + lastClosedT + '|' + nn.snap.gen;
+    if (nn.probKey !== key) {
+      try {
+        const cs = arr.slice(0, closedN);
+        const c = models.nnContext(cs);
+        const o = models.nnApply(cs, c, nn.snap, closedN - 1);
+        nn.prob = o ? { time: lastClosedT, buyPct: this.model === 13 ? o.hyb : o.buyPct, plan: this.model === 13 ? null : o.plan } : null;
+        nn.probKey = key; nn.msg = o ? '' : 'Мрежата няма показатели за последната свещ';
+      } catch (e) { nn.msg = 'Грешка в мрежата: ' + e.message; nn.prob = null; nn.probKey = key; }
+    }
     return nn;
   }
 
-  // Вероятност (и план за модел 12) за бар lastIdx на серията arr; null, докато няма обучена мрежа.
-  nnProb(symbol, st, arr, lastIdx) {
+  // Вероятност (и план за модел 12) от последната затворена свещ; кешира се, не се смята на tick.
+  nnProb(symbol, st) {
     const nn = this.nnEnsure(symbol, st);
-    if (!nn.snap || lastIdx < 60) return null;
-    try {
-      const key = arr.length + '|' + arr[0].time + '|' + arr[lastIdx].time + '|' + arr[lastIdx].close + '|' + arr[lastIdx].high + '|' + arr[lastIdx].low;
-      if (nn.ctxKey !== key) { nn.c = models.nnContext(arr.length > lastIdx + 1 ? arr.slice(0, lastIdx + 1) : arr); nn.ctxKey = key; }
-      const o = models.nnApply(arr.length > lastIdx + 1 ? arr.slice(0, lastIdx + 1) : arr, nn.c, nn.snap, lastIdx);
-      if (!o) return null;
-      nn.msg = '';
-      return this.model === 13 ? { buyPct: o.hyb, plan: null } : { buyPct: o.buyPct, plan: o.plan };
-    } catch (e) { nn.msg = 'Грешка в мрежата: ' + e.message; return null; }
+    return nn.snap && nn.prob ? nn.prob : null;
   }
 
   async processSymbol(symbol, st) {
@@ -339,8 +347,8 @@ class Session {
 
     let prob = null, plan = null;
     if (isNN(this.model)) {
-      const r = this.nnProb(symbol, st, arr, arr.length - 1);
-      if (r) { prob = { time: bar.time, buyPct: r.buyPct, sellPct: 100 - r.buyPct }; plan = r.plan; }
+      const r = this.nnProb(symbol, st);
+      if (r) { prob = { time: r.time, buyPct: r.buyPct, sellPct: 100 - r.buyPct }; plan = r.plan; }
     } else if (arr.length >= 30) {
       try {
         // Като в HERMES: при изключена „Само прозорец назад“ — обикновеното причинно изчисление
@@ -415,8 +423,8 @@ class Session {
       calcArr = iv > 3600 ? arr : arr.filter(c => c.time <= closedT);
       if (calcArr.length < 30) { why('block', 'Реверс: малко затворени свещи'); return; }
       if (isNN(this.model)) {
-        const r = this.nnProb(symbol, st, calcArr, calcArr.length - 1);
-        prob = r ? { time: calcArr[calcArr.length - 1].time, buyPct: r.buyPct, sellPct: 100 - r.buyPct } : null;
+        const r = this.nnProb(symbol, st);
+        prob = r ? { time: r.time, buyPct: r.buyPct, sellPct: 100 - r.buyPct } : null;
         plan = r ? r.plan : null;
       } else try {
         const W = Math.max(30, this.window());
