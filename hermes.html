@@ -351,6 +351,12 @@
             gap: 8px;
         }
 
+        .cal-controls.cal-col {
+            flex-direction: column;
+            align-items: stretch;
+            gap: 4px;
+        }
+
         .cal-controls input[type="checkbox"] {
             width: 16px;
             height: 16px;
@@ -366,6 +372,13 @@
         }
 
         .cal-dates input[type="date"] {
+            width: 138px;
+            font-family: 'Outfit', sans-serif;
+            font-size: 12px;
+            font-weight: 500;
+        }
+
+        .cal-dates input[type="time"] {
             width: 138px;
             font-family: 'Outfit', sans-serif;
             font-size: 12px;
@@ -1266,11 +1279,16 @@
             </select>
         </label>
                 <label class="cal-label">Период от/до
-            <span class="cal-controls">
+            <span class="cal-controls cal-col">
                 <span class="cal-dates">
                     <input type="date" id="inpDateFrom" title="Начало на периода">
                     <span class="cal-sep">—</span>
                     <input type="date" id="inpDateTo" title="Край на периода">
+                </span>
+                <span class="cal-dates">
+                    <input type="time" id="inpTimeFrom" value="00:00" title="Начален час">
+                    <span class="cal-sep">—</span>
+                    <input type="time" id="inpTimeTo" value="23:59" title="Краен час">
                 </span>
             </span>
         </label>
@@ -1554,9 +1572,28 @@
             return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
         }
 
+        function dateTimeStr(sec) {
+            const d = new Date(sec * 1000);
+            const pad = n => String(n).padStart(2, '0');
+            return dateStr(d) + ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes());
+        }
+
         function setDateInputs(dFrom, dTo) {
             document.getElementById('inpDateFrom').value = dateStr(dFrom);
             document.getElementById('inpDateTo').value = dateStr(dTo);
+        }
+
+        // Периодът от/до включва и избраните часове (по подразбиране цял ден).
+        function periodRange() {
+            const dF = (document.getElementById('inpDateFrom') || {}).value || '';
+            const dT = (document.getElementById('inpDateTo') || {}).value || '';
+            if (!dF || !dT) return null;
+            const tF = (document.getElementById('inpTimeFrom') || {}).value || '00:00';
+            const tT = (document.getElementById('inpTimeTo') || {}).value || '23:59';
+            let from = timeToLocal(new Date(dF + 'T' + tF + ':00').getTime() / 1000);
+            let to = timeToLocal(new Date(dT + 'T' + tT + ':00').getTime() / 1000);
+            if (!(to > from)) to = from + 60;
+            return { from, to };
         }
 
         function intervalSecs(iv) {
@@ -1634,7 +1671,7 @@
             }
 
             const reqPeriodHtml = hasReq
-                ? ' · период: <b>' + dateStr(new Date(reqFrom * 1000)) + ' → ' + dateStr(new Date(reqTo * 1000)) + '</b>'
+                ? ' · период: <b>' + dateTimeStr(reqFrom) + ' → ' + dateTimeStr(reqTo) + '</b>'
                 : '';
             const preHtml = startIdx > 0 ? ' · пред-история: <b>' + startIdx + '</b> свещи' : '';
 
@@ -1679,6 +1716,7 @@
             }
             document.getElementById('inpDateFrom').value = fromStr;
             document.getElementById('inpDateTo').value = toStr;
+            { const tf = document.getElementById('inpTimeFrom'); if (tf) tf.value = '00:00'; const tt = document.getElementById('inpTimeTo'); if (tt) tt.value = '23:59'; }
             datesTouched = true;
             markSettingsDirty();
         }
@@ -2388,6 +2426,8 @@
             const on = document.getElementById('inpUseDates').checked;
             document.getElementById('inpDateFrom').disabled = !on;
             document.getElementById('inpDateTo').disabled = !on;
+            const tf = document.getElementById('inpTimeFrom'); if (tf) tf.disabled = !on;
+            const tt = document.getElementById('inpTimeTo'); if (tt) tt.disabled = !on;
         }
 
         function timeToLocal(originalTime) {
@@ -3747,11 +3787,9 @@
             // Ако е зададен точен период, теглим достатъчно свещи, за да го покрием на този интервал.
             {
                 const useDates = document.getElementById('inpUseDates').checked;
-                const dvFrom = document.getElementById('inpDateFrom').value;
-                const dvTo = document.getElementById('inpDateTo').value;
-                if (useDates && dvFrom && dvTo) {
-                    const fromS = timeToLocal(new Date(dvFrom + 'T00:00:00').getTime() / 1000);
-                    const toS = timeToLocal(new Date(dvTo + 'T23:59:59').getTime() / 1000);
+                const rng = useDates ? periodRange() : null;
+                if (rng) {
+                    const fromS = rng.from, toS = rng.to;
                     // Доставчикът връща свещи, завършващи СЕГА. Затова броят се смята
                     // до сега (или до toS, ако е в бъдещето), за да стигнем от fromS
                     // назад — иначе при минал toS периодът не се покрива.
@@ -3788,12 +3826,10 @@
                 const useDatesNow = document.getElementById('inpUseDates').checked;
                 const fromVal = document.getElementById('inpDateFrom').value;
                 const toVal = document.getElementById('inpDateTo').value;
-                const datePeriod = useDatesNow && fromVal && toVal;
+                const rngRun = useDatesNow ? periodRange() : null;
+                const datePeriod = !!rngRun;
                 let fromS = 0, toS = 0;
-                if (datePeriod) {
-                    fromS = timeToLocal(new Date(fromVal + 'T00:00:00').getTime() / 1000);
-                    toS = timeToLocal(new Date(toVal + 'T23:59:59').getTime() / 1000);
-                }
+                if (rngRun) { fromS = rngRun.from; toS = rngRun.to; }
 
                 // Ако няма еднократен snapshot със свещи, но има зареден файл с данни,
                 // който отговаря на текущите символ/интервал/период — ползваме него
@@ -5135,6 +5171,8 @@
             { id: 'inpUseDates', type: 'checkbox' },
             { id: 'inpDateFrom', type: 'value' },
             { id: 'inpDateTo', type: 'value' },
+            { id: 'inpTimeFrom', type: 'value' },
+            { id: 'inpTimeTo', type: 'value' },
             { id: 'contraModel0', type: 'checkbox' },
             { id: 'contraModel1', type: 'checkbox' },
             { id: 'contraModel2', type: 'checkbox' },
@@ -5199,6 +5237,8 @@
                     useDates,
                     dateFrom: useDates ? document.getElementById('inpDateFrom').value : null,
                     dateTo: useDates ? document.getElementById('inpDateTo').value : null,
+                    timeFrom: useDates ? ((document.getElementById('inpTimeFrom') || {}).value || '00:00') : null,
+                    timeTo: useDates ? ((document.getElementById('inpTimeTo') || {}).value || '23:59') : null,
                     from: cs[0].time,
                     to: cs[cs.length - 1].time,
                     startTime: cs[si].time,
@@ -5292,12 +5332,10 @@
             const useDatesNow = !!((document.getElementById('inpUseDates') || {}).checked
                 && (document.getElementById('inpDateFrom') || {}).value
                 && (document.getElementById('inpDateTo') || {}).value);
-            const fromVal = (document.getElementById('inpDateFrom') || {}).value || '';
-            const toVal = (document.getElementById('inpDateTo') || {}).value || '';
             let fromS = 0, toS = 0;
             if (useDatesNow) {
-                fromS = timeToLocal(new Date(fromVal + 'T00:00:00').getTime() / 1000);
-                toS = timeToLocal(new Date(toVal + 'T23:59:59').getTime() / 1000);
+                const rng = periodRange();
+                if (rng) { fromS = rng.from; toS = rng.to; }
             }
             const snap = buildSnapFromLoadedData(readParams(), interval, useDatesNow, fromS, toS);
             if (!snap) return { usable: false, reason: useDatesNow ? 'периодът не е покрит' : 'данните не са достатъчни' };
@@ -5532,9 +5570,13 @@
                         const useEl = document.getElementById('inpUseDates');
                         const df = document.getElementById('inpDateFrom');
                         const dt = document.getElementById('inpDateTo');
+                        const tf = document.getElementById('inpTimeFrom');
+                        const tt = document.getElementById('inpTimeTo');
                         if (useEl) useEl.checked = true;
                         if (df) df.value = simData.dateFrom;
                         if (dt) dt.value = simData.dateTo;
+                        if (tf && simData.timeFrom) tf.value = simData.timeFrom;
+                        if (tt && simData.timeTo) tt.value = simData.timeTo;
                         datesTouched = true;
                     } else {
                         const useEl = document.getElementById('inpUseDates');
@@ -6139,8 +6181,9 @@
             if (lbEl) lbEl.addEventListener('change', () => { lastSim = null; });
 
             toggleDates();
-            ['inpDateFrom', 'inpDateTo'].forEach(id => {
+            ['inpDateFrom', 'inpDateTo', 'inpTimeFrom', 'inpTimeTo'].forEach(id => {
                 const el = document.getElementById(id);
+                if (!el) return;
                 el.addEventListener('input', () => { datesTouched = true; });
                 el.addEventListener('change', () => { datesTouched = true; });
             });
