@@ -1253,7 +1253,15 @@ async function nnLearn(candles, c, trainEnd, opts) {
   return { snap, cands };
 }
 
-// Прогноза за бар i с обучена снимка. { buyPct, plan|null } или null (липсват показатели).
+// Реална вероятност за посоката на избрания вариант: от очаквания резултат (в ATR) и неговите TP/SL (EV-модел).
+// pWin = (RE + SL)/(TP + SL) → buyPct = 100·pWin за BUY, 100·(1−pWin) за SELL (0 = 100% sell, 100 = 100% buy).
+function nnCalBuyPct(re, vr) {
+  const tp = Math.max(1e-9, vr.tp || 0), sl = Math.max(0, vr.sl || 0);
+  const pWin = Math.max(0, Math.min(1, (re + sl) / (tp + sl)));
+  return vr.dir === 'BUY' ? 100 * pWin : 100 * (1 - pWin);
+}
+
+// Прогноза за бар i с обучена снимка. { buyPct, hyb, calBuyPct, plan|null } или null (липсват показатели).
 function nnApply(candles, c, snap, i) {
   const x = nnFeatures(candles, c, i);
   if (!x.every(isFinite)) return null;
@@ -1264,9 +1272,9 @@ function nnApply(candles, c, snap, i) {
   const o = nnFwd(net.sizes, W, B, z);
   if (snap.cfg && snap.cfg.mode === 'td') {
     const v = o[0], vs = nnVariants(snap.cfg), G = vs.length / 2;
-    if (Math.abs(v) < snap.thr || nz > snap.noveltyLim) return { buyPct: 50 + 50 * Math.tanh(v), hyb: 50 + 50 * Math.tanh(v), plan: null };
+    if (Math.abs(v) < snap.thr || nz > snap.noveltyLim) return { buyPct: 50 + 50 * Math.tanh(v), hyb: 50 + 50 * Math.tanh(v), calBuyPct: 100 / (1 + Math.exp(-2 * v)), plan: null };
     const vr = vs[v > 0 ? NN_TD_PICK : G + NN_TD_PICK];
-    return { buyPct: 50 + 50 * Math.tanh(v), hyb: 50 + 50 * Math.tanh(v), plan: { dir: vr.dir, tpMult: vr.tp, slMult: vr.sl, hold: vr.hold } };
+    return { buyPct: 50 + 50 * Math.tanh(v), hyb: 50 + 50 * Math.tanh(v), calBuyPct: nnCalBuyPct(Math.abs(v), vr), plan: { dir: vr.dir, tpMult: vr.tp, slMult: vr.sl, hold: vr.hold } };
   }
   let bv = 0; for (let v = 1; v < o.length; v++) if (o[v] > o[bv]) bv = v;
   const vr = nnVariants(snap.cfg)[bv];
@@ -1274,12 +1282,13 @@ function nnApply(candles, c, snap, i) {
   const G2 = o.length / 2; let eB = -Infinity, eS = -Infinity;
   for (let v = 0; v < G2; v++) { if (o[v] > eB) eB = o[v]; if (o[G2 + v] > eS) eS = o[G2 + v]; }
   const hyb = 50 + 50 * Math.tanh(1.5 * (eB - eS));
-  let plan = null, buyPct = 50;
+  let plan = null, buyPct = 50, calBuyPct = 50;
   if (o[bv] >= snap.thr && nz <= snap.noveltyLim) {
     plan = { dir: vr.dir, tpMult: vr.tp, slMult: vr.sl, hold: vr.hold };
     buyPct = 50 + (vr.dir === 'BUY' ? 1 : -1) * 50 * Math.tanh(o[bv] * 2);
+    calBuyPct = nnCalBuyPct(o[bv], vr);
   }
-  return { buyPct, hyb, plan };
+  return { buyPct, hyb, calBuyPct, plan };
 }
 
 // Обучава върху свещите преди trainEnd и записва резултата в паметта (поколение, снимка, дневник).
@@ -1369,8 +1378,8 @@ async function nnWalkForward(candles, fromIdx, opts) {
       const o = nnApply(candles, c, snap, i);
       if (!o) continue;
       info.evalBars++; if (o.plan) info.signalBars++;
-      if (opts.hybrid) { series[i] = { time: candles[i].time, buyPct: o.hyb, sellPct: 100 - o.hyb }; continue; }   // модел 13: само вероятност, решава общата логика на Hermes
-      series[i] = { time: candles[i].time, buyPct: o.buyPct, sellPct: 100 - o.buyPct };
+      const bp = opts.calibrated ? o.calBuyPct : o.buyPct;   // модел 13: реална вероятност; модел 12: tanh
+      series[i] = { time: candles[i].time, buyPct: bp, sellPct: 100 - bp };
       if (o.plan) series[i].plan = o.plan;
       if (opts.yieldFn && (i % 400) === 0) await opts.yieldFn();
     }

@@ -39,7 +39,7 @@ function normalizeParams(p) {
 // (equity − вече заетия маржин) — позицията никога не надхвърля него.
 // fx = колко EUR е 1 единица от котираната валута (напр. USD→EUR ≈ 0.92).
 function entryDecision(prob, atr, entry, equity, freeMargin, P, symbol, fxIn, spec, why, plan) {
-  // `plan` (модел 12, невронна мрежа): { dir, tpMult, slMult, hold } — мрежата сама избира посока, TP/SL и време; риск = maxKelly.
+  // `plan` (модели 12/13, невронна мрежа): { dir, tpMult, slMult, hold } — мрежата сама избира посока, TP/SL и време; риск = maxKelly.
   // `why` (по избор) — обект, в който се записва причината за отказ: why.reason (текст).
   const no = (text) => { if (why) why.reason = text; return null; };
   const n2 = (v) => (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2));

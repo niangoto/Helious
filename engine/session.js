@@ -338,7 +338,7 @@ class Session {
         const cs = arr.slice(0, closedN);
         const c = models.nnContext(cs);
         const o = models.nnApply(cs, c, nn.snap, closedN - 1);
-        nn.prob = o ? { time: lastClosedT, buyPct: this.model === 13 ? o.hyb : o.buyPct, plan: this.model === 13 ? null : o.plan } : null;
+        nn.prob = o ? { time: lastClosedT, buyPct: this.model === 13 ? o.calBuyPct : o.buyPct, plan: o.plan } : null;   // 13 = копие на 12 с реална вероятност
         nn.probKey = key; nn.msg = o ? '' : 'Мрежата няма показатели за последната свещ';
       } catch (e) { nn.msg = 'Грешка в мрежата: ' + e.message; nn.prob = null; nn.probKey = key; }
     }
@@ -448,7 +448,7 @@ class Session {
       st.revHour = hourKey;
       probTxt = ' (часова проверка, Buy ' + prob.buyPct.toFixed(1) + '% / Sell ' + prob.sellPct.toFixed(1) + '%)';
     }
-    if (this.model === 12 && !plan) { why('wait', 'Невронната мрежа не вижда достатъчно сигурен шанс (под прага или непозната ситуация)' + probTxt); return; }
+    if (isNN(this.model) && !plan) { why('wait', 'Невронната мрежа не вижда достатъчно сигурен шанс (под прага или непозната ситуация)' + probTxt); return; }
     const atrArr = models.computeATR(calcArr, 14);
     const atr = atrArr[atrArr.length - 1];
     const mid = (info.bid + info.ask) / 2;
@@ -463,7 +463,7 @@ class Session {
       spread: info.spread, marginPerUnit: info.margin1 > 0 ? info.margin1 / info.contract : 0
     };
     const w = {};
-    const dec = entryDecision(prob, atr, mid, equity, freeMargin, this.P, symbol, fx, spec, w, this.model === 12 ? plan : null);
+    const dec = entryDecision(prob, atr, mid, equity, freeMargin, this.P, symbol, fx, spec, w, isNN(this.model) ? plan : null);
     if (!dec) {
       const weak = /^Сигналът е слаб/.test(w.reason || '');
       why(weak ? 'wait' : 'block', w.reason || 'Няма решение за вход');

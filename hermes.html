@@ -1537,7 +1537,7 @@
         // напр. 1м за ~34 дни; над това периодът се скъсява (вижда се в #periodInfo).
         const MAX_FETCH = 50000;
 
-        const modelNames = ['Историческа', 'Логистична', 'Марковска', 'Очаквана стойност', 'Уейвлет', 'Средна вероятност', 'Фурие', 'RSI анализ', 'Логистична 2', 'Аналози (близост)', 'Логистична 2 + Аналози', 'Логистична 3', 'Невронна мрежа', 'Невронна + алгоритъм на Логистична 2'];
+        const modelNames = ['Историческа', 'Логистична', 'Марковска', 'Очаквана стойност', 'Уейвлет', 'Средна вероятност', 'Фурие', 'RSI анализ', 'Логистична 2', 'Аналози (близост)', 'Логистична 2 + Аналози', 'Логистична 3', 'Невронна мрежа', 'Невронна мрежа 2 (реална вероятност)'];
 
         let cancelFlag = false;
         let running = false;
@@ -1718,9 +1718,9 @@
             { const nb = document.getElementById('nnEveryBox'); if (nb) nb.style.display = nnAny ? '' : 'none'; const nt = document.getElementById('nnTrainBox'); if (nt) nt.style.display = nnAny ? '' : 'none'; const nmb = document.getElementById('nnModeBox'); if (nmb) nmb.style.display = nnAny ? '' : 'none'; const np = document.getElementById('nnPanel'); if (np && !nnAny) np.style.display = 'none'; }
             ['inpAlpha', 'inpBuyTh', 'inpSellTh', 'inpMinEv', 'inpTp', 'inpSl', 'inpHold', 'inpKelly', 'inpLookback', 'inpStrictWindow', 'inpReverse', 'inpPctClose'].forEach(id => {
                 const el = document.getElementById(id); const lab = el && el.closest('label');
-                if (lab) hideEl(lab, nn12 || ((id === 'inpTp' || id === 'inpSl' || id === 'inpPctClose') && parseInt(mSel.value, 10) === 9));
+                if (lab) hideEl(lab, nnAny || ((id === 'inpTp' || id === 'inpSl' || id === 'inpPctClose') && parseInt(mSel.value, 10) === 9));
             });
-            if (nn12) { const pc2 = document.getElementById('inpPctClose'); if (pc2) pc2.checked = false; const rv = document.getElementById('inpReverse'); if (rv) rv.checked = false; }
+            if (nnAny) { const pc2 = document.getElementById('inpPctClose'); if (pc2) pc2.checked = false; const rv = document.getElementById('inpReverse'); if (rv) rv.checked = false; }
         }
 
         // Флагове за обръщане на Buy↔Sell по всеки от 5-те модела в средната.
@@ -3323,7 +3323,7 @@
                         // (3) R:R — рискът разширява/стеснява TP и SL (агресивен: далечен SL + голям TP)
                         // Модел 9 („Аналози“) сам предлага TP/SL (в ATR) и времево затваряне.
                         // План за посоката, която сочи наклонът (buyPct ≥ 50 → BUY).
-                        const nnModel = currentModel === 12;
+                        const nnModel = currentModel === 12 || currentModel === 13;   // 13 = копие на 12 (с реална вероятност)
                         const plan = ((currentModel === 9 || nnModel) && pr.plan)
                             ? (nnModel ? pr.plan : ((pr.plan.plans && pr.plan.plans[buyPct >= 50 ? 'BUY' : 'SELL']) || null)) : null;
                         const noPlan9 = (currentModel === 9 || nnModel) && !plan;
@@ -3586,7 +3586,7 @@
             if (typeof updateMinLotSpreadHint === 'function') updateMinLotSpreadHint();
             nnPanel('<b>🧠 Невронна мрежа</b><br>Заредени запазени настройки за ' + currentSymbol + ' ' + iv + ' (от ' + nnFmtT(Date.parse(st.savedAt) / 1000) + '). Промените им и пусни — новите се запазват.');
         }
-        async function runNeuralSelfLearning(candles, interval, P, fromIdx, hybrid) {
+        async function runNeuralSelfLearning(candles, interval, P, fromIdx, calibrated) {
             const sym = currentSymbol;
             // Всяко пускане учи отначало: от файла се взимат само настройките, снимки/дневник не се ползват.
             const brain = nnPrepareBrain(null, P.nnMode, sym, interval);
@@ -3595,7 +3595,7 @@
             const render = () => nnPanel('<b>🧠 Невронна мрежа — самообучение</b><br>' + head + planHtml + (live ? '<br>' + live : ''));
             head = 'Симулацията започва на <b>' + nnFmtT(candles[Math.min(candles.length - 1, fromIdx)].time) + '</b>. ';
             const res = await nnWalkForward(candles, fromIdx, {
-                brain, every: P.nnEvery, trainBars: P.nnTrainBars, mode: P.nnMode, hybrid: !!hybrid, skipBar: (t) => !marketOpen(sym, t), symbol: sym, interval,
+                brain, every: P.nnEvery, trainBars: P.nnTrainBars, mode: P.nnMode, calibrated: !!calibrated, skipBar: (t) => !marketOpen(sym, t), symbol: sym, interval,
                 yieldFn: () => sleep(0),
                 onProgress: (e) => {
                     if (e.type === 'plan') {
