@@ -527,6 +527,7 @@ const server = http.createServer(async (req, res) => {
   let urlPath = url.pathname;
   if (urlPath === '/' || urlPath === '/heros' || urlPath === '/heros/') urlPath = '/heros/index.html';
   else if (urlPath === '/helious' || urlPath === '/helious/') urlPath = '/index.html';
+  else if (urlPath === '/hermes-game' || urlPath === '/hermes-game/') urlPath = '/hermes-game.html';
   const filePath = path.join(__dirname, urlPath);
   // Предпазване от излизане извън проекта (../)
   if (!path.resolve(filePath).startsWith(path.resolve(__dirname))) {

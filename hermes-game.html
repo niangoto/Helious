@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<html lang="bg">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Хермес Игра — Точка по свещите</title>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-dark: #06080f;
+            --panel-bg: rgba(13, 18, 30, 0.75);
+            --panel-border: rgba(255, 255, 255, 0.08);
+            --accent-cyan: #00f0ff;
+            --accent-purple: #8a2be2;
+            --accent-green: #22e07a;
+            --accent-red: #ff5b7f;
+            --accent-amber: #ffb86b;
+            --text-main: #f1f5f9;
+            --text-dim: #94a3b8;
+        }
+
+        * { box-sizing: border-box; }
+
+        html, body { height: 100%; }
+
+        body {
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            background: var(--bg-dark);
+            background-image:
+                radial-gradient(at 0% 0%, rgba(138, 43, 226, 0.12) 0px, transparent 50%),
+                radial-gradient(at 100% 100%, rgba(0, 240, 255, 0.08) 0px, transparent 50%);
+            color: var(--text-main);
+            font-family: 'Outfit', sans-serif;
+            overflow: hidden;
+        }
+
+        header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            padding: 10px 18px;
+            background: var(--panel-bg);
+            border-bottom: 1px solid var(--panel-border);
+            backdrop-filter: blur(12px);
+            flex-shrink: 0;
+        }
+
+        .logo {
+            font-size: 16px;
+            font-weight: 800;
+            letter-spacing: 1px;
+            background: linear-gradient(135deg, var(--accent-cyan), var(--accent-purple));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            white-space: nowrap;
+        }
+
+        .badges { display: flex; align-items: center; gap: 10px; min-width: 0; }
+
+        .badge {
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--text-main);
+            border: 1px solid var(--panel-border);
+            background: rgba(255, 255, 255, 0.03);
+            padding: 6px 12px;
+            border-radius: 7px;
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        .badge.sym { cursor: pointer; border-color: rgba(0, 240, 255, 0.35); color: var(--accent-cyan); }
+        .badge.sym:hover { background: rgba(0, 240, 255, 0.08); }
+
+        .sym-picker { position: relative; }
+
+        .sym-search {
+            position: absolute; top: 42px; left: 0; z-index: 50;
+            width: 300px; max-width: 82vw;
+            background: #0b0f18;
+            border: 1px solid var(--panel-border);
+            border-radius: 10px;
+            box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+            overflow: hidden;
+        }
+
+        .sym-search input {
+            width: 100%; border: 0; outline: 0;
+            background: rgba(255, 255, 255, 0.04);
+            color: var(--text-main);
+            font-family: 'Outfit', sans-serif;
+            font-size: 13px; padding: 10px 12px;
+            border-bottom: 1px solid var(--panel-border);
+        }
+
+        .sym-results { max-height: 300px; overflow-y: auto; }
+
+        .sym-item {
+            padding: 8px 12px; font-size: 12.5px; cursor: pointer;
+            display: flex; justify-content: space-between; gap: 8px;
+        }
+
+        .sym-item:hover { background: rgba(0, 240, 255, 0.08); }
+        .sym-item span { color: var(--text-dim); font-size: 10.5px; }
+
+        .hdr-actions { display: flex; align-items: center; gap: 8px; }
+
+        .btn {
+            font-family: 'Outfit', sans-serif;
+            font-size: 12.5px; font-weight: 700;
+            padding: 8px 14px; border-radius: 8px; cursor: pointer;
+            color: var(--text-main);
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid var(--panel-border);
+            transition: background .15s, border-color .15s, opacity .15s;
+            white-space: nowrap;
+        }
+
+        .btn:hover { background: rgba(255, 255, 255, 0.1); }
+        .btn:disabled { opacity: .4; cursor: not-allowed; }
+        .btn.start { border-color: rgba(34, 224, 122, 0.5); color: var(--accent-green); }
+        .btn.start:hover { background: rgba(34, 224, 122, 0.12); }
+        .btn.stop { border-color: rgba(255, 91, 127, 0.5); color: var(--accent-red); }
+        .btn.stop:hover { background: rgba(255, 91, 127, 0.12); }
+
+        .controls {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+            padding: 9px 18px;
+            background: rgba(8, 11, 20, 0.55);
+            border-bottom: 1px solid var(--panel-border);
+            flex-shrink: 0;
+        }
+
+        .ctl { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-dim); font-weight: 600; }
+
+        .ctl select, .ctl input {
+            font-family: 'Outfit', sans-serif;
+            font-size: 12.5px; color: var(--text-main);
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid var(--panel-border);
+            border-radius: 7px; padding: 6px 9px; outline: none;
+        }
+
+        .ctl input[type="date"] { color-scheme: dark; }
+        .ctl select:focus, .ctl input:focus { border-color: rgba(0, 240, 255, 0.4); }
+        .ctl select:disabled, .ctl input:disabled { opacity: .4; }
+
+        .check { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-dim); font-weight: 600; cursor: pointer; user-select: none; }
+        .check input { width: auto; }
+
+        .status { margin-left: auto; font-size: 11.5px; color: var(--text-dim); font-family: 'JetBrains Mono', monospace; }
+        .status.err { color: var(--accent-red); }
+
+        main { flex: 1; display: flex; min-height: 0; overflow: hidden; }
+
+        .board {
+            flex: 1; min-width: 0;
+            display: flex; flex-direction: column; align-items: center; gap: 12px;
+            padding: 14px;
+            overflow-y: auto;
+        }
+
+        .grid-shell {
+            position: relative;
+            width: min(100%, 54vh);
+            aspect-ratio: 1 / 1;
+            border-radius: 14px;
+            border: 1px solid var(--panel-border);
+            background: radial-gradient(at 50% 40%, rgba(0, 240, 255, 0.05), rgba(6, 8, 15, 0.9) 70%);
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5), inset 0 0 60px rgba(0, 240, 255, 0.03);
+            overflow: hidden;
+            flex-shrink: 0;
+        }
+
+        #gridCanvas { display: block; width: 100%; height: 100%; }
+
+        .grid-hint {
+            position: absolute; left: 12px; bottom: 10px;
+            font-size: 10.5px; color: rgba(148, 163, 184, 0.7);
+            font-family: 'JetBrains Mono', monospace;
+            pointer-events: none;
+        }
+
+        .chart-shell {
+            position: relative;
+            width: min(100%, 1000px);
+            height: 190px;
+            border-radius: 12px;
+            border: 1px solid var(--panel-border);
+            background: rgba(8, 11, 20, 0.6);
+            box-shadow: inset 0 0 40px rgba(0, 240, 255, 0.02);
+            overflow: hidden;
+            flex-shrink: 0;
+        }
+
+        #priceCanvas { display: block; width: 100%; height: 100%; }
+
+        .chart-title {
+            position: absolute; left: 12px; top: 8px;
+            font-size: 10.5px; color: var(--text-dim);
+            letter-spacing: .5px; text-transform: uppercase; font-weight: 700;
+            pointer-events: none;
+        }
+
+        aside {
+            width: 330px; flex-shrink: 0;
+            border-left: 1px solid var(--panel-border);
+            background: rgba(8, 11, 20, 0.55);
+            padding: 14px;
+            overflow-y: auto;
+        }
+
+        aside h2 {
+            font-size: 12px; letter-spacing: 1px; text-transform: uppercase;
+            color: var(--text-dim); margin: 0 0 10px; font-weight: 700;
+        }
+
+        .block {
+            border: 1px solid var(--panel-border);
+            border-radius: 10px;
+            background: rgba(255, 255, 255, 0.025);
+            margin-bottom: 10px;
+            overflow: hidden;
+        }
+
+        .block-head { padding: 8px 12px; font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 7px; }
+        .block-head .dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+        .block-head.up { color: var(--accent-green); background: rgba(34, 224, 122, 0.08); }
+        .block-head.up .dot { background: var(--accent-green); }
+        .block-head.down { color: var(--accent-red); background: rgba(255, 91, 127, 0.08); }
+        .block-head.down .dot { background: var(--accent-red); }
+        .block-head.flat { color: var(--accent-amber); background: rgba(255, 184, 107, 0.08); }
+        .block-head.flat .dot { background: var(--accent-amber); }
+
+        .block-body { display: flex; gap: 5px; padding: 8px 9px 10px; }
+
+        .pill {
+            flex: 1;
+            font-family: 'Outfit', sans-serif;
+            font-size: 15px; font-weight: 700; line-height: 1;
+            padding: 8px 2px; border-radius: 7px; cursor: pointer;
+            color: var(--text-dim);
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid var(--panel-border);
+            transition: all .12s;
+        }
+
+        .pill:hover { background: rgba(255, 255, 255, 0.09); color: var(--text-main); }
+
+        .pill.active[data-act="up"] { color: #06080f; background: linear-gradient(135deg, var(--accent-green), #7dffb5); border-color: transparent; box-shadow: 0 0 14px rgba(34, 224, 122, 0.35); }
+        .pill.active[data-act="down"] { color: #06080f; background: linear-gradient(135deg, var(--accent-red), #ff9bb0); border-color: transparent; box-shadow: 0 0 14px rgba(255, 91, 127, 0.35); }
+        .pill.active[data-act="left"], .pill.active[data-act="right"] { color: #06080f; background: linear-gradient(135deg, var(--accent-cyan), #7ce8ff); border-color: transparent; box-shadow: 0 0 14px rgba(0, 240, 255, 0.35); }
+        .pill.active[data-act="none"] { color: #06080f; background: linear-gradient(135deg, #94a3b8, #cbd5e1); border-color: transparent; box-shadow: 0 0 14px rgba(148, 163, 184, 0.35); }
+
+        .legend { display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: var(--text-dim); margin: 14px 0; }
+        .legend .row { display: flex; align-items: center; gap: 8px; }
+        .legend .swatch { width: 22px; height: 4px; border-radius: 2px; }
+
+        .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 12px; }
+
+        .stat {
+            border: 1px solid var(--panel-border);
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.025);
+            padding: 7px 10px;
+        }
+
+        .stat .k { font-size: 10px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .5px; margin-bottom: 2px; }
+        .stat .v { font-family: 'JetBrains Mono', monospace; font-weight: 700; font-size: 14px; }
+
+        .now {
+            margin-top: 12px; font-size: 12px; color: var(--text-dim);
+            border-top: 1px solid var(--panel-border); padding-top: 10px;
+            font-family: 'JetBrains Mono', monospace; line-height: 1.6;
+            white-space: pre-line;
+        }
+
+        @media (max-width: 860px) {
+            header { flex-wrap: wrap; }
+            .hdr-actions { flex-wrap: wrap; }
+            main { flex-direction: column; overflow-y: auto; }
+            .board { padding: 10px; }
+            .grid-shell { width: min(100%, 92vw); }
+            aside { width: 100%; border-left: 0; border-top: 1px solid var(--panel-border); }
+            .status { width: 100%; margin-left: 0; }
+        }
+    </style>
+</head>
+
+<body>
+
+    <header>
+        <div class="logo">☿ ХЕРМЕС ИГРА</div>
+        <div class="badges">
+            <div class="sym-picker">
+                <span class="badge sym" id="hSymbol" onclick="toggleSymbolSearch()" title="Смени актива">BTCUSDT</span>
+                <div class="sym-search" id="symSearch" style="display:none">
+                    <input type="text" id="symSearchInput" placeholder="Търси актив..." autocomplete="off"
+                        oninput="filterSymbols(this.value)"
+                        onkeydown="if(event.key==='Enter'){event.preventDefault();selectTypedSymbol();}">
+                    <div class="sym-results" id="symResults"></div>
+                </div>
+            </div>
+            <span class="badge" id="hVersion" title="Версия">v—</span>
+        </div>
+        <div class="hdr-actions">
+            <button class="btn start" id="btnStart" onclick="startGame()">▶ Пусни</button>
+            <button class="btn stop" id="btnStop" onclick="stopGame()" disabled>■ Стоп</button>
+            <button class="btn" onclick="clearGame()" title="Изчисти пътя и данните">↺ Отначало</button>
+        </div>
+    </header>
+
+    <section class="controls">
+        <label class="ctl">Интервал (свещ)
+            <select id="inpInterval">
+                <option value="1m">1м</option>
+                <option value="5m" selected>5м</option>
+                <option value="15m">15м</option>
+                <option value="30m">30м</option>
+                <option value="1h">1ч</option>
+                <option value="4h">4ч</option>
+                <option value="1d">1Д</option>
+            </select>
+        </label>
+        <label class="ctl">Период
+            <select id="inpPeriod">
+                <option value="today">Днес</option>
+                <option value="3d" selected>3 дни</option>
+                <option value="7d">7 дни</option>
+                <option value="30d">30 дни</option>
+                <option value="all">Всичко</option>
+            </select>
+        </label>
+        <label class="check" title="Използвай точен диапазон дати вместо „Период“">
+            <input type="checkbox" id="inpUseDates" onchange="toggleDates()"> дати
+        </label>
+        <label class="ctl">от <input type="date" id="inpDateFrom" disabled></label>
+        <label class="ctl">до <input type="date" id="inpDateTo" disabled></label>
+        <label class="check" title="Всяка свещ добавя +1 по X (време). Изключено: точката се движи само по блоковете.">
+            <input type="checkbox" id="inpTime" onchange="onRuleChanged()"> време по X
+        </label>
+        <label class="ctl">Скорост
+            <select id="inpSpeed">
+                <option value="0">Мигновено</option>
+                <option value="120">Много бързо</option>
+                <option value="60" selected>Бързо</option>
+                <option value="24">Нормално</option>
+                <option value="10">Бавно</option>
+                <option value="4">Много бавно</option>
+            </select>
+        </label>
+        <span class="status" id="status">Избери актив, период и свещ, после „Пусни“.</span>
+    </section>
+
+    <main>
+        <div class="board">
+            <div class="grid-shell">
+                <canvas id="gridCanvas"></canvas>
+                <div class="grid-hint">точката стартира в началото (0,0) · 1 клетка = 1 стъпка</div>
+            </div>
+            <div class="chart-shell">
+                <div class="chart-title">Реална графика (цена)</div>
+                <canvas id="priceCanvas"></canvas>
+            </div>
+        </div>
+
+        <aside>
+            <h2>Блокове за движение</h2>
+            <div class="legend" style="margin-top:0;margin-bottom:10px">
+                <div class="row" style="font-size:11px">Избери за всяка свещ накъде да отиде точката.</div>
+            </div>
+
+            <div class="block">
+                <div class="block-head up"><span class="dot"></span>▲ Ако свещта е нагоре</div>
+                <div class="block-body" data-cond="up">
+                    <button class="pill" data-act="up" title="Нагоре" onclick="setRule('up','up')">↑</button>
+                    <button class="pill" data-act="down" title="Надолу" onclick="setRule('up','down')">↓</button>
+                    <button class="pill" data-act="left" title="Наляво" onclick="setRule('up','left')">←</button>
+                    <button class="pill" data-act="right" title="Надясно" onclick="setRule('up','right')">→</button>
+                    <button class="pill" data-act="none" title="Без движение" onclick="setRule('up','none')">•</button>
+                </div>
+            </div>
+
+            <div class="block">
+                <div class="block-head down"><span class="dot"></span>▼ Ако свещта е надолу</div>
+                <div class="block-body" data-cond="down">
+                    <button class="pill" data-act="up" title="Нагоре" onclick="setRule('down','up')">↑</button>
+                    <button class="pill" data-act="down" title="Надолу" onclick="setRule('down','down')">↓</button>
+                    <button class="pill" data-act="left" title="Наляво" onclick="setRule('down','left')">←</button>
+                    <button class="pill" data-act="right" title="Надясно" onclick="setRule('down','right')">→</button>
+                    <button class="pill" data-act="none" title="Без движение" onclick="setRule('down','none')">•</button>
+                </div>
+            </div>
+
+            <div class="block">
+                <div class="block-head flat"><span class="dot"></span>▬ Ако свещта е равна</div>
+                <div class="block-body" data-cond="flat">
+                    <button class="pill" data-act="up" title="Нагоре" onclick="setRule('flat','up')">↑</button>
+                    <button class="pill" data-act="down" title="Надолу" onclick="setRule('flat','down')">↓</button>
+                    <button class="pill" data-act="left" title="Наляво" onclick="setRule('flat','left')">←</button>
+                    <button class="pill" data-act="right" title="Надясно" onclick="setRule('flat','right')">→</button>
+                    <button class="pill" data-act="none" title="Без движение" onclick="setRule('flat','none')">•</button>
+                </div>
+            </div>
+
+            <div class="legend">
+                <div class="row"><span class="swatch" style="background:var(--accent-green)"></span>път от свещ нагоре</div>
+                <div class="row"><span class="swatch" style="background:var(--accent-red)"></span>път от свещ надолу</div>
+                <div class="row"><span class="swatch" style="background:var(--accent-amber)"></span>път от равна свещ</div>
+            </div>
+
+            <h2>Резултат</h2>
+            <div class="stats">
+                <div class="stat"><div class="k">X / Y</div><div class="v" id="stPos">0 / 0</div></div>
+                <div class="stat"><div class="k">Стъпки</div><div class="v" id="stSteps">0</div></div>
+                <div class="stat"><div class="k">↑ Нагоре</div><div class="v" id="stUp" style="color:var(--accent-green)">0</div></div>
+                <div class="stat"><div class="k">↓ Надолу</div><div class="v" id="stDown" style="color:var(--accent-red)">0</div></div>
+                <div class="stat"><div class="k">← Наляво</div><div class="v" id="stLeft" style="color:var(--accent-cyan)">0</div></div>
+                <div class="stat"><div class="k">→ Надясно</div><div class="v" id="stRight" style="color:var(--accent-cyan)">0</div></div>
+                <div class="stat"><div class="k">• Без движение</div><div class="v" id="stNone" style="color:var(--text-dim)">0</div></div>
+                <div class="stat"><div class="k">Свещи</div><div class="v" id="stCandles">0</div></div>
+            </div>
+
+            <div class="now" id="nowLine">Точката е в началото (0, 0).</div>
+        </aside>
+    </main>
+
+    <script>
+        const DEFAULT_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'XAUUSD', 'WTI', 'BRENT', 'DAX', 'NDX', 'SPX', 'DJI', 'CAC', 'UK100', 'NI225', 'EURUSD', 'GBPUSD'];
+        const IV_SEC = { '1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '1d': 86400 };
+        const PERIOD_DAYS = { today: 1, '3d': 3, '7d': 7, '30d': 30, all: 0 };
+        const ACTION_VEC = { up: [0, 1], down: [0, -1], left: [-1, 0], right: [1, 0], none: [0, 0] };
+        const ACTION_LABEL = { up: '↑ Нагоре', down: '↓ Надолу', left: '← Наляво', right: '→ Надясно', none: '• Без движение' };
+        const COLOR = { up: '#22e07a', down: '#ff5b7f', flat: '#ffb86b' };
+
+        // В играта уикенд търговия не се взима — свещите от събота/неделя се пропускат (за всички активи).
+        function isWeekendBar(t) {
+            const d = new Date(t * 1000).getUTCDay();   // 0 = неделя, 6 = събота (времената от /data са UTC)
+            return d === 0 || d === 6;
+        }
+
+        let currentSymbol = 'BTCUSDT';
+        let candles = [];
+        let fullPath = [{ x: 0, y: 0, color: null }];   // целият път за периода (y е математическо, нагоре = +)
+        let processed = 0;                              // колко свещи вече са "изиграни"
+        let rules = { up: 'up', down: 'down', flat: 'none' };
+        let running = false, rafId = 0, lastTs = 0, acc = 0;
+
+        const gridCanvas = document.getElementById('gridCanvas');
+        const gctx = gridCanvas.getContext('2d');
+        const priceCanvas = document.getElementById('priceCanvas');
+        const pctx = priceCanvas.getContext('2d');
+        let W = 0, H = 0, PW = 0, PH = 0;
+
+        // ── Правила (блокове) ──────────────────────────────────────
+        function setRule(cond, act) {
+            rules[cond] = act;
+            refreshRuleButtons();
+            onRuleChanged();
+        }
+
+        function refreshRuleButtons() {
+            document.querySelectorAll('.block-body').forEach(body => {
+                const cond = body.getAttribute('data-cond');
+                body.querySelectorAll('.pill').forEach(p => {
+                    p.classList.toggle('active', p.getAttribute('data-act') === rules[cond]);
+                });
+            });
+        }
+
+        function onRuleChanged() {
+            if (candles.length) recomputeFull();
+        }
+
+        function candleDir(c) {
+            if (c.close > c.open) return 'up';
+            if (c.close < c.open) return 'down';
+            return 'flat';
+        }
+
+        function timeOn() { return document.getElementById('inpTime').checked; }
+
+        // Пълният път за всички свещи — за да се оразмери мрежата за ЦЕЛИЯ период.
+        function computeFullPath() {
+            const tOn = timeOn();
+            let p = { x: 0, y: 0 };
+            const arr = [{ x: 0, y: 0, color: null, candleDir: null, action: null }];
+            for (let i = 0; i < candles.length; i++) {
+                const dir = candleDir(candles[i]);
+                const act = rules[dir] || 'none';
+                const v = ACTION_VEC[act] || [0, 0];
+                const nx = p.x + v[0] + (tOn ? 1 : 0);
+                const ny = p.y + v[1];
+                p = { x: nx, y: ny };
+                arr.push({ x: nx, y: ny, color: COLOR[dir], candleDir: dir, action: act });
+            }
+            return arr;
+        }
+
+        // ── Зареждане на данни ─────────────────────────────────────
+        async function loadCandles() {
+            const interval = document.getElementById('inpInterval').value;
+            const iv = IV_SEC[interval] || 300;
+            let url;
+            if (document.getElementById('inpUseDates').checked) {
+                const f = document.getElementById('inpDateFrom').value;
+                const t = document.getElementById('inpDateTo').value;
+                if (!f || !t) throw new Error('Задай дати „от“ и „до“');
+                const fromS = Math.floor(new Date(f + 'T00:00:00').getTime() / 1000);
+                const toS = Math.floor(new Date(t + 'T23:59:59').getTime() / 1000);
+                if (!(toS > fromS)) throw new Error('Крайната дата трябва да е след началната');
+                const limit = Math.min(5000, Math.max(30, Math.ceil((toS - fromS) / iv) + 10));
+                url = `/data?symbol=${encodeURIComponent(currentSymbol)}&interval=${encodeURIComponent(interval)}&from=${fromS}&to=${toS}&limit=${limit}`;
+            } else {
+                const period = document.getElementById('inpPeriod').value;
+                const days = PERIOD_DAYS[period];
+                let limit;
+                if (days > 0) limit = Math.min(5000, Math.max(60, Math.ceil(days * 86400 / iv) + 30));
+                else limit = 1500;
+                url = `/data?symbol=${encodeURIComponent(currentSymbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`;
+            }
+            const resp = await fetch(url).then(r => r.json());
+            if (!resp || !resp.ok || !Array.isArray(resp.candles) || !resp.candles.length) {
+                throw new Error((resp && resp.error) || ('Няма данни за ' + currentSymbol));
+            }
+            return resp.candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0 }))
+                .filter(c => !isWeekendBar(c.time));   // в играта уикенд търговия не се взима (за всички активи)
+        }
+
+        function setStatus(text, isErr) {
+            const el = document.getElementById('status');
+            el.textContent = text;
+            el.classList.toggle('err', !!isErr);
+        }
+
+        function toggleDates() {
+            const on = document.getElementById('inpUseDates').checked;
+            document.getElementById('inpDateFrom').disabled = !on;
+            document.getElementById('inpDateTo').disabled = !on;
+            document.getElementById('inpPeriod').disabled = on;
+        }
+
+        // ── Старт / стоп / изчистване ──────────────────────────────
+        async function startGame() {
+            stopGame();
+            setStatus('Зареждане на данни…');
+            document.getElementById('btnStart').disabled = true;
+            let arr;
+            try {
+                arr = await loadCandles();
+            } catch (e) {
+                setStatus('Грешка: ' + e.message, true);
+                document.getElementById('btnStart').disabled = false;
+                return;
+            }
+            document.getElementById('btnStart').disabled = false;
+            if (arr.length < 2) { setStatus('Малко свещи за игра.', true); return; }
+            candles = arr;
+            fullPath = computeFullPath();
+            processed = 0;
+            updateStats(); drawAll();
+            const speed = parseFloat(document.getElementById('inpSpeed').value) || 0;
+            if (speed <= 0) {
+                processed = candles.length;
+                updateStats(); drawAll();
+                setStatus('Готово · ' + candles.length + ' свещи · ' + currentSymbol);
+                return;
+            }
+            running = true; lastTs = 0; acc = 0;
+            document.getElementById('btnStop').disabled = false;
+            setStatus('Върви… (' + candles.length + ' свещи)');
+            rafId = requestAnimationFrame(tick);
+        }
+
+        function stopGame() {
+            running = false;
+            if (rafId) cancelAnimationFrame(rafId);
+            rafId = 0;
+            document.getElementById('btnStop').disabled = true;
+        }
+
+        function clearGame() {
+            stopGame();
+            candles = [];
+            fullPath = [{ x: 0, y: 0, color: null }];
+            processed = 0;
+            updateStats(); drawAll();
+            setStatus('Изчистено. Избери актив и период, после „Пусни“.');
+        }
+
+        function tick(ts) {
+            if (!running) return;
+            if (!lastTs) lastTs = ts;
+            const dt = Math.min(0.25, (ts - lastTs) / 1000);
+            lastTs = ts;
+            const speed = parseFloat(document.getElementById('inpSpeed').value) || 60;
+            acc += dt * speed;
+            let moved = false;
+            while (acc >= 1 && processed < candles.length) {
+                processed++; acc -= 1; moved = true;
+            }
+            if (moved) { updateStats(); drawAll(); }
+            if (processed >= candles.length) {
+                stopGame();
+                setStatus('Готово · ' + candles.length + ' свещи');
+                return;
+            }
+            rafId = requestAnimationFrame(tick);
+        }
+
+        // Пресмята целия път и го показва изцяло (при смяна на правило/време).
+        function recomputeFull() {
+            if (!candles.length) return;
+            stopGame();
+            fullPath = computeFullPath();
+            processed = candles.length;
+            updateStats(); drawAll();
+            setStatus('Пътят е преизчислен за целия период (' + candles.length + ' свещи).');
+        }
+
+        // ── Статистика ─────────────────────────────────────────────
+        function updateStats() {
+            const shown = Math.min(fullPath.length - 1, processed);
+            let up = 0, down = 0, left = 0, right = 0, none = 0;
+            for (let i = 1; i <= shown; i++) {
+                const a = fullPath[i - 1], b = fullPath[i];
+                const dx = b.x - a.x, dy = b.y - a.y;
+                // при "време по X" отделяме автоматичния +1 по X от движението на блока
+                const moveX = b.action === 'left' ? -1 : b.action === 'right' ? 1 : 0;
+                const moveY = b.action === 'up' ? 1 : b.action === 'down' ? -1 : 0;
+                if (moveY > 0) up++; else if (moveY < 0) down++;
+                else if (moveX < 0) left++; else if (moveX > 0) right++; else none++;
+            }
+            const cur = fullPath[Math.min(fullPath.length - 1, shown)];
+            document.getElementById('stPos').textContent = cur.x + ' / ' + cur.y;
+            document.getElementById('stPos').style.color = cur.y > 0 ? 'var(--accent-green)' : (cur.y < 0 ? 'var(--accent-red)' : 'var(--text-main)');
+            document.getElementById('stSteps').textContent = shown;
+            document.getElementById('stUp').textContent = up;
+            document.getElementById('stDown').textContent = down;
+            document.getElementById('stLeft').textContent = left;
+            document.getElementById('stRight').textContent = right;
+            document.getElementById('stNone').textContent = none;
+            document.getElementById('stCandles').textContent = candles.length;
+            if (shown > 0 && cur.candleDir) {
+                const arrow = cur.candleDir === 'up' ? '▲ нагоре' : cur.candleDir === 'down' ? '▼ надолу' : '▬ равна';
+                document.getElementById('nowLine').textContent =
+                    'Последна свещ: ' + arrow + '\nТочка: ' + ACTION_LABEL[cur.action] + '\nПозиция: (' + cur.x + ', ' + cur.y + ')';
+            } else {
+                document.getElementById('nowLine').textContent = 'Точката е в началото (0, 0).';
+            }
+        }
+
+        // ── Рисуване ───────────────────────────────────────────────
+        function resize() {
+            const dpr = window.devicePixelRatio || 1;
+            let r = gridCanvas.getBoundingClientRect();
+            if (r.width && r.height) {
+                gridCanvas.width = Math.round(r.width * dpr);
+                gridCanvas.height = Math.round(r.height * dpr);
+                gctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                W = r.width; H = r.height;
+            }
+            r = priceCanvas.getBoundingClientRect();
+            if (r.width && r.height) {
+                priceCanvas.width = Math.round(r.width * dpr);
+                priceCanvas.height = Math.round(r.height * dpr);
+                pctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                PW = r.width; PH = r.height;
+            }
+            drawAll();
+        }
+
+        function drawAll() {
+            drawGrid();
+            drawPrice();
+        }
+
+        // Квадратна декартова мрежа — оразмерена за ЦЕЛИЯ път (целия период), не само до текущата точка.
+        function drawGrid() {
+            if (!W || !H) return;
+            const g = gctx;
+            g.clearRect(0, 0, W, H);
+            const pad = 18;
+            const shown = Math.min(fullPath.length - 1, processed);
+
+            // Началото (0,0) остава в центъра. Докато точката се отдалечава, клетките стават
+            // все по-малки и на брой все повече, за да се обхване целият изигран път.
+            let maxAbsX = 0, maxAbsY = 0;
+            for (let i = 0; i <= shown; i++) {
+                const p = fullPath[i];
+                if (Math.abs(p.x) > maxAbsX) maxAbsX = Math.abs(p.x);
+                if (Math.abs(p.y) > maxAbsY) maxAbsY = Math.abs(p.y);
+            }
+            const extX = Math.max(4, maxAbsX + 1), extY = Math.max(4, maxAbsY + 1);
+            const cell = Math.max(1e-9, Math.min((W - 2 * pad) / (2 * extX), (H - 2 * pad) / (2 * extY), 64));
+            const ox = W / 2, oy = H / 2;
+
+            const toX = (x) => ox + x * cell;
+            const toY = (y) => oy - y * cell;
+
+            // Мрежа — всички линии; колкото по-малки стават клетките, толкова по-бледо,
+            // за да не се превръща в плътна сива маса (но броят им расте без прекъсване).
+            const ga = cell >= 8 ? 0.10 : Math.max(0.025, 0.10 * cell / 8);
+            g.lineWidth = 1;
+            g.strokeStyle = 'rgba(148, 163, 184, ' + ga.toFixed(3) + ')';
+            g.beginPath();
+            const gx0 = Math.floor((0 - ox) / cell), gx1 = Math.ceil((W - ox) / cell);
+            let lastX = NaN;
+            for (let gx = gx0; gx <= gx1; gx++) {
+                const X = Math.round(ox + gx * cell) + 0.5;
+                if (X === lastX) continue; lastX = X;   // при подпикселни клетки не рисуваме дубликати
+                g.moveTo(X, 0); g.lineTo(X, H);
+            }
+            const gy0 = Math.floor((oy - H) / cell), gy1 = Math.ceil(oy / cell);
+            let lastY = NaN;
+            for (let gy = gy0; gy <= gy1; gy++) {
+                const Y = Math.round(oy - gy * cell) + 0.5;
+                if (Y === lastY) continue; lastY = Y;
+                g.moveTo(0, Y); g.lineTo(W, Y);
+            }
+            g.stroke();
+
+            // Оси (декартови) през началото (0,0)
+            g.strokeStyle = 'rgba(0, 240, 255, 0.35)';
+            g.lineWidth = 1.5;
+            g.beginPath();
+            g.moveTo(0, Math.round(oy) + 0.5); g.lineTo(W, Math.round(oy) + 0.5);
+            g.moveTo(Math.round(ox) + 0.5, 0); g.lineTo(Math.round(ox) + 0.5, H);
+            g.stroke();
+
+            // Път (само изиграните стъпки)
+            g.lineCap = 'round';
+            g.lineJoin = 'round';
+            for (let i = 1; i <= shown; i++) {
+                const a = fullPath[i - 1], b = fullPath[i];
+                g.strokeStyle = b.color || '#94a3b8';
+                g.lineWidth = Math.max(1.5, Math.min(4, cell * 0.18));
+                g.shadowColor = b.color || 'transparent';
+                g.shadowBlur = Math.max(3, Math.min(10, cell * 0.35));
+                g.beginPath();
+                g.moveTo(toX(a.x), toY(a.y));
+                g.lineTo(toX(b.x), toY(b.y));
+                g.stroke();
+            }
+            g.shadowBlur = 0;
+
+            // Начало (0,0)
+            g.fillStyle = 'rgba(0, 240, 255, 0.6)';
+            g.beginPath();
+            g.arc(ox, oy, Math.max(2, Math.min(6, cell * 0.12)), 0, Math.PI * 2);
+            g.fill();
+
+            // Точката — квадрат 1×1
+            const cur = fullPath[Math.min(fullPath.length - 1, shown)];
+            const px = toX(cur.x), py = toY(cur.y);
+            const side = Math.max(6, Math.min(cell - 2, 64));
+            g.save();
+            g.shadowColor = 'rgba(0, 240, 255, 0.9)';
+            g.shadowBlur = Math.max(8, cell * 0.5);
+            g.fillStyle = '#00f0ff';
+            roundRect(g, px - side / 2, py - side / 2, side, side, Math.min(4, side * 0.18));
+            g.fill();
+            g.restore();
+            g.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+            g.lineWidth = 1.5;
+            roundRect(g, px - side / 2, py - side / 2, side, side, Math.min(4, side * 0.18));
+            g.stroke();
+        }
+
+        // Реалната графика (цена) — свещи за целия период; изиграните са ярки, останалите — бледи.
+        function drawPrice() {
+            if (!PW || !PH) return;
+            const g = pctx;
+            g.clearRect(0, 0, PW, PH);
+            const n = candles.length;
+            if (!n) return;
+            const padL = 8, padR = 8, padT = 24, padB = 18;
+            let lo = Infinity, hi = -Infinity;
+            for (const c of candles) { if (c.low < lo) lo = c.low; if (c.high > hi) hi = c.high; }
+            if (!isFinite(lo) || !isFinite(hi)) return;
+            if (hi === lo) { hi += 1; lo -= 1; }
+            const plotW = Math.max(1, PW - padL - padR);
+            const plotH = Math.max(1, PH - padT - padB);
+            const cw = plotW / n;
+            const yOf = (v) => padT + plotH - (v - lo) / (hi - lo) * plotH;
+            const bodyW = Math.max(1, Math.min(9, cw * 0.7));
+            const shown = Math.min(n, processed);
+
+            for (let i = 0; i < n; i++) {
+                const c = candles[i];
+                const x = padL + (i + 0.5) * cw;
+                const up = c.close >= c.open;
+                const col = up ? '#22e07a' : '#ff5b7f';
+                const revealed = i < shown;
+                g.globalAlpha = revealed ? 0.95 : 0.18;
+                // фитил
+                g.strokeStyle = col;
+                g.lineWidth = 1;
+                g.beginPath();
+                g.moveTo(x, yOf(c.high));
+                g.lineTo(x, yOf(c.low));
+                g.stroke();
+                // тяло
+                const yo = yOf(c.open), yc = yOf(c.close);
+                const top = Math.min(yo, yc);
+                const hgt = Math.max(1, Math.abs(yc - yo));
+                g.fillStyle = col;
+                g.fillRect(x - bodyW / 2, top, bodyW, hgt);
+            }
+            g.globalAlpha = 1;
+
+            // Маркер на текущата свещ
+            if (shown > 0) {
+                const xm = padL + (shown - 1 + 0.5) * cw;
+                g.strokeStyle = 'rgba(0, 240, 255, 0.85)';
+                g.lineWidth = 1.5;
+                g.beginPath();
+                g.moveTo(xm, padT);
+                g.lineTo(xm, PH - padB);
+                g.stroke();
+            }
+
+            // Етикети max/min
+            g.fillStyle = 'rgba(148, 163, 184, 0.9)';
+            g.font = "10px 'JetBrains Mono', monospace";
+            g.textAlign = 'right';
+            g.fillText(fmtPrice(hi), PW - padR, padT + 3);
+            g.fillText(fmtPrice(lo), PW - padR, PH - padB + 3);
+
+            // Брой изиграни / общо
+            g.textAlign = 'left';
+            g.fillStyle = 'rgba(148, 163, 184, 0.9)';
+            g.fillText(shown + ' / ' + n, padL, PH - padB + 3);
+        }
+
+        function fmtPrice(v) {
+            const a = Math.abs(v);
+            if (a >= 1000) return v.toFixed(0);
+            if (a >= 10) return v.toFixed(1);
+            if (a >= 1) return v.toFixed(2);
+            return v.toFixed(4);
+        }
+
+        function roundRect(g, x, y, w, h, r) {
+            g.beginPath();
+            g.moveTo(x + r, y);
+            g.arcTo(x + w, y, x + w, y + h, r);
+            g.arcTo(x + w, y + h, x, y + h, r);
+            g.arcTo(x, y + h, x, y, r);
+            g.arcTo(x, y, x + w, y, r);
+            g.closePath();
+        }
+
+        // ── Търсене на символ ──────────────────────────────────────
+        let symTimer = null;
+
+        function toggleSymbolSearch(force) {
+            const box = document.getElementById('symSearch');
+            const input = document.getElementById('symSearchInput');
+            const show = (typeof force === 'boolean') ? force : box.style.display === 'none';
+            box.style.display = show ? 'block' : 'none';
+            if (show) { input.value = ''; filterSymbols(''); input.focus(); }
+        }
+
+        function filterSymbols(q) {
+            const results = document.getElementById('symResults');
+            const query = (q || '').toUpperCase().trim();
+            if (symTimer) clearTimeout(symTimer);
+            symTimer = setTimeout(async () => {
+                const esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+                const manual = `<div class="sym-item" onclick="selectSymbol('${query.replace(/'/g, '')}')">Използвай „${esc(query)}“<span>ръчно</span></div>`;
+                if (query.length < 1) {
+                    results.innerHTML = DEFAULT_SYMBOLS.map(s => `<div class="sym-item" onclick="selectSymbol('${s}')">${s}<span></span></div>`).join('');
+                    return;
+                }
+                try {
+                    const resp = await fetch(`/symbols?query=${encodeURIComponent(query)}`).then(r => r.json());
+                    const list = Array.isArray(resp) ? resp : [];
+                    results.innerHTML = list.length
+                        ? list.slice(0, 25).map(s => `<div class="sym-item" onclick="selectSymbol('${String(s.canonical).replace(/'/g, '')}')">${esc(s.canonical)}<span>${esc(s.alias && s.alias !== s.canonical ? s.alias : '')}</span></div>`).join('')
+                        : manual;
+                } catch (e) {
+                    results.innerHTML = manual;
+                }
+            }, 150);
+        }
+
+        function selectTypedSymbol() {
+            const v = ((document.getElementById('symSearchInput') || {}).value || '').toUpperCase().trim();
+            if (v) selectSymbol(v);
+        }
+
+        function selectSymbol(sym) {
+            if (!sym) return;
+            currentSymbol = sym;
+            document.getElementById('hSymbol').textContent = sym;
+            toggleSymbolSearch(false);
+            clearGame();
+            setStatus('Избран ' + sym + '. Натисни „Пусни“.');
+        }
+
+        document.addEventListener('click', (e) => {
+            if (!e.target.closest('.sym-picker')) toggleSymbolSearch(false);
+        });
+
+        // ── Инициализация ──────────────────────────────────────────
+        window.addEventListener('resize', resize);
+        if (window.ResizeObserver) {
+            const ro = new ResizeObserver(resize);
+            ro.observe(gridCanvas); ro.observe(priceCanvas);
+        }
+
+        function initDates() {
+            const f = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            const now = new Date();
+            document.getElementById('inpDateTo').value = f(now);
+            document.getElementById('inpDateFrom').value = f(new Date(now.getTime() - 3 * 86400000));
+        }
+
+        (function init() {
+            refreshRuleButtons();
+            toggleDates();
+            initDates();
+            document.getElementById('hSymbol').textContent = currentSymbol;
+            resize();
+            fetch('/version').then(r => r.json()).then(v => {
+                document.getElementById('hVersion').textContent = 'v' + (v.version || '?');
+            }).catch(() => {});
+        })();
+    </script>
+
+</body>
+
+</html>
