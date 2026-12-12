@@ -1366,18 +1366,21 @@
             }
             if (!(spacing > 0)) { const lr = ts.getVisibleLogicalRange(); spacing = (lr && lr.to > lr.from) ? w / (lr.to - lr.from) : 6; }
             const firstT = cs.length ? cs[0].time : null, lastT = cs.length ? cs[cs.length - 1].time : null;
+            // Последният бар вече е затворен (уикенд/пауза) → не рисуваме извън него.
+            const nowRef = Date.now() / 1000;
+            const lastClosed = lastT != null && nowRef >= lastT + step;
             const xAt = (t) => {
                 const bt = t - (t % step);
-                // След последния зареден бар НЕ екстраполираме: при затворен пазар
-                // (уикенд) няма нови барове, а equity/вероятността продължават да
-                // идват. Иначе кривите излизат надясно в празното и се разминават
-                // със свещите. Залепяме ги за последния бар.
-                if (lastT != null && bt > lastT) {
-                    const xl = ts.timeToCoordinate(lastT);
-                    return xl == null ? null : xl;
-                }
+                // Няма бар за това време (уикенд/затворен пазар): не чертаем точката,
+                // за да не излизат кривите надясно в празното и да се разминават със свещите.
+                if (lastT != null && bt > lastT) return null;
                 let x0 = ts.timeToCoordinate(bt);
-                if (x0 != null) return x0 + ((t - bt) / step) * spacing;
+                if (x0 != null) {
+                    // Затвореният последен бар: всички негови точки са на неговата X
+                    // (без вътрешнобарова интерполация към следващия, несъществуващ бар).
+                    if (lastClosed && bt === lastT) return x0;
+                    return x0 + ((t - bt) / step) * spacing;
+                }
                 if (!cs.length) return null;
                 // извън заредените свещи: екстраполираме от най-близката позната свещ
                 if (bt < firstT) { const xf = ts.timeToCoordinate(firstT); return xf == null ? null : xf - ((firstT - t) / step) * spacing; }
@@ -1388,7 +1391,7 @@
                 const xp = ts.timeToCoordinate(cs[lo].time);
                 return xp == null ? null : xp + Math.min(1, Math.max(0, (t - cs[lo].time) / step)) * spacing;
             };
-            return { xAt, spacing, step };
+            return { xAt, spacing, step, lastT };
         }
 
         function drawPnl() {
@@ -1405,9 +1408,14 @@
             const initial = (lastState.stats && lastState.stats.initial) || 1;
             if (series.length < 2) return;
             // Винаги по времевата ос на графиката (мести се и мащабира заедно със свещите).
-            const { xAt } = makeXAt(w);
+            const { xAt, step: ivStep, lastT } = makeXAt(w);
             let maxAbs = 0;
-            for (const pt of series) { const a = Math.abs((pt.equity - initial) / initial * 100); if (a > maxAbs) maxAbs = a; }   // мащабът е по цялата серия — не скача при местене
+            for (const pt of series) {
+                // Мащабът е по цялата серия, но без точките без бар (уикенд) —
+                // иначе кривата „мърда“ вертикално, докато баровете стоят.
+                if (lastT != null && pt.t - (pt.t % ivStep) > lastT) continue;
+                const a = Math.abs((pt.equity - initial) / initial * 100); if (a > maxAbs) maxAbs = a;
+            }   // по цялата серия — не скача при местене
             const pts = [];
             for (const pt of series) {
                 const x = xAt(pt.t);
