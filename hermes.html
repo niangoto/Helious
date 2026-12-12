@@ -1334,7 +1334,7 @@
             <div class="checks-grid">
                 <label class="chk" title="При достигнати нива за нова позиция в ОБРАТНА посока, отворената се затваря (по цената на свещта) и се отваря новата — за сметка на старата. Сигнал в същата посока не прави нищо."><input type="checkbox" id="inpReversal"> Реверс</label>
                 <label class="chk" title="Отваря се само обратната поръчка (контра) вместо определената, със същия обем"><input type="checkbox" id="inpReverse"> Обърната посока</label>
-                <label class="chk" title="Вместо фиксиран SL: затваря, когато P(обратна посока) [0..1] × плаващата загуба достигне лимита. TP по цена продължава да работи."><input type="checkbox" id="inpPctClose"> Процентно затваряне <input type="number" id="inpPctCloseLimit" value="0" min="0" step="1" style="width:80px" title="Лимит (€). 0 = авто: дължината до SL в €."></label>
+                <label class="chk" title="Вместо фиксиран SL: затваря, когато P(обратна посока) [0..1] × плаващата загуба достигне лимита. TP по цена продължава да работи. Ако при TP/Процентно веднага би се отворила същата позиция (посока + същите лотове), не затваря — задържа и затваря чак когато вече не би се отворила."><input type="checkbox" id="inpPctClose"> Процентно затваряне <input type="number" id="inpPctCloseLimit" value="0" min="0" step="1" style="width:80px" title="Лимит (€). 0 = авто: дължината до SL в €."></label>
                 <label class="chk" title="Ползва датите от/до. Изключено — теглят се последните свещи."><input type="checkbox" id="inpUseDates" checked onchange="toggleDates()"> Времеви период</label>
                 <label class="chk" title="За всеки бар моделът се смята САМО върху последните „Поглед назад“ свещи (индикаторите — от началото на този прозорец). Нищо от по-старата история и от началото на симулацията не влияе — както в HEROS. По-бавно е."><input type="checkbox" id="inpStrictWindow"> Само прозорец назад</label>
                 <label class="chk" id="analogSimpleBox" style="display:none" title="Модел „Аналози“: за всеки показател се взимат само първите 20 най-близки записа (точки 20…1); иначе се подреждат всички записи (точки N…1)."><input type="checkbox" id="inpAnalogSimple"> Проста тежест</label>
@@ -3045,6 +3045,86 @@
             }
         }
 
+        // Изчислява кандидат-позиция (посока/обем/TP/SL) без странични ефекти.
+        // Ползва се от проверката „би ли се отворила същата позиция“; логиката
+        // трябва да съвпада с изчислението при входа по-долу.
+        function calcEntry(pr, atr, entry, alpha, fx, P, model, equity, legs, spec) {
+            const buyPct = pr.buyPct, sellPct = pr.sellPct;
+            const nnModel = model === 12 || model === 13;
+            const plan = ((model === 9 || nnModel) && pr.plan)
+                ? (nnModel ? pr.plan : ((pr.plan.plans && pr.plan.plans[buyPct >= 50 ? 'BUY' : 'SELL']) || null)) : null;
+            const noPlan9 = (model === 9 || nnModel) && !plan;
+            const tpDist = plan ? plan.tpMult * atr : P.tpMult * alpha * atr;
+            const slDist = plan ? plan.slMult * atr : P.slMult * alpha * atr;
+            const gain = tpDist, loss = slDist;
+            const pRise = buyPct / 100, pFall = sellPct / 100;
+            const evLong = (pRise * alpha) * gain - (pFall / alpha) * loss;
+            const evShort = (pFall * alpha) * gain - (pRise / alpha) * loss;
+            const buyPmin = 50 + (P.buyTh - 50) / alpha;
+            const sellPmin = 50 + (P.sellTh - 50) / alpha;
+            let dir = null;
+            if (buyPct >= buyPmin && evLong > P.minEv) dir = 'BUY';
+            else if (sellPct >= sellPmin && evShort > P.minEv) dir = 'SELL';
+            if (nnModel) dir = plan ? plan.dir : null;
+            if (noPlan9) dir = null;
+            if (plan && dir && dir !== plan.dir) dir = null;
+            if (!dir) return null;
+            const p = dir === 'BUY' ? pRise : pFall;
+            const q = 1 - p;
+            const b = gain / loss;
+            const fStar = nnModel ? 1 : p - q / b;
+            if (!(fStar > 0)) return null;
+            const f = nnModel ? P.maxKelly : Math.min(fStar * P.kellyF * alpha, P.maxKelly);
+            if (!(f > 0)) return null;
+            // „Реверс“: размерът се смята, сякаш старата позиция вече е затворена
+            // по цената на свещта (капиталът включва нейния резултат, маржинът е свободен).
+            const rev = !!P.reversal && legs.length > 0;
+            let eqSz = equity;
+            if (rev) for (const pp of legs) eqSz += (pp.dir === 'BUY' ? (entry - pp.entry) * pp.units : (pp.entry - entry) * pp.units) * (pp.fx || 1);
+            const riskAmount = f * eqSz;
+            let units = riskAmount / (loss * fx);
+            let usedMargin = 0;
+            if (!rev) for (const pp of legs) usedMargin += pp.margin || 0;
+            const freeMargin = Math.max(0, eqSz - usedMargin);
+            const minLot = P.minLot || spec.min;
+            const minSpread = Math.max(0, P.minLotSpread || 0);
+            const spreadUnit = (P.spreadUnit === 'pct') ? 'pct' : 'eur';
+            let perUnitSpread;
+            if (spreadUnit === 'pct') {
+                perUnitSpread = (minSpread / 100) * (entry * fx) / P.leverage;
+            } else {
+                const refPrice = (P.refPrice > 0) ? P.refPrice : entry;
+                const priceK = refPrice > 0 ? entry / refPrice : 1;
+                perUnitSpread = (minSpread / (minLot * spec.contract)) * priceK;
+            }
+            const perUnitMargin = (entry * fx) / P.leverage;
+            const perUnitCost = perUnitMargin + perUnitSpread;
+            const maxUnits = perUnitCost > 0 ? freeMargin / perUnitCost : 0;
+            units = Math.min(units, maxUnits);
+            let lots = Math.floor((units / spec.contract) / minLot + 1e-9) * minLot;
+            lots = Math.min(lots, spec.max);
+            if (lots < minLot) lots = minLot;
+            lots = Math.round(lots * 1e8) / 1e8;
+            const finalUnits = lots * spec.contract;
+            if (P.reverse) dir = dir === 'BUY' ? 'SELL' : 'BUY';
+            const spreadCost = perUnitSpread * finalUnits;
+            const fill = entry;
+            const notional = finalUnits * fill * fx;
+            const margin = notional / P.leverage;
+            const tpPrice = dir === 'BUY' ? entry + tpDist : entry - tpDist;
+            const slPrice = dir === 'BUY' ? entry - slDist : entry + slDist;
+            const riskCost = Math.abs(fill - slPrice) * finalUnits * fx;
+            const upfrontCost = spreadCost;
+            if (!(lots >= minLot && margin > 0 && margin + upfrontCost <= freeMargin + 1e-9 && riskCost <= freeMargin + 1e-9 && notional >= 1
+                && (!legs.length || legs[0].dir !== dir))) return null;
+            return {
+                dir, entry: fill, lots, contract: spec.contract, units: finalUnits,
+                tp: tpPrice, sl: slPrice, atr, hold: plan ? plan.hold : null,
+                prob: (dir === 'BUY' ? pRise : pFall) * 100, buyPct, sellPct,
+                margin, notional, alpha, spread: spreadCost, fx, upfrontCost
+            };
+        }
+
         async function simulate(candles, atrSeries, probs, P, interval, startIdx, silent) {
             ensureFxRates();   // валутни курсове към EUR (кеширани; не блокира)
             const ivSec = intervalSecs(interval || '5m');
@@ -3245,39 +3325,61 @@
                 if (legs.length) {
                     const c = candles[i];
                     const stillOpen = [];
+                    // „Процентно затваряне“: ако на TP/Процентно веднага би се отворила
+                    // същата позиция (посока + същите лотове), не затваряме — задържаме и
+                    // проверяваме всеки бар. Затваряме чак когато вече не би се отворила.
+                    const prNow = prAvg || prScaled;
+                    const atrNow = atrSeries[i] || atrSeries[atrSeries.length - 1] || 1;
+                    const fxNow = fxFor(currentSymbol);
+                    const specNow = specFor(currentSymbol);
+                    const pnlAtPrice = (pos, px) => (pos.dir === 'BUY' ? (px - pos.entry) : (pos.entry - px)) * pos.units * (pos.fx || 1);
+                    const sameReopen = (pos, eqAfter) => {
+                        if (!prNow) return null;
+                        const cand = calcEntry(prNow, atrNow, c.close, P.alpha, fxNow, P, currentModel, eqAfter, [], specNow);
+                        return (cand && cand.dir === pos.dir && Math.abs(cand.lots - pos.lots) < 1e-9) ? cand : null;
+                    };
                     for (const pos of legs) {
                         const held = i - pos.openIdx;
                         let exitPrice = null, reason = null;
-                        // Кое ниво е засегнато в бара:
-                        // При „Процентно затваряне“ фиксираният SL не се ползва (заменя
-                        // се от процентното правило), но TP по цена продължава да работи.
-                        const tpHit = pos.dir === 'BUY' ? (c.high >= pos.tp) : (c.low <= pos.tp);
-                        const slHit = !P.pctClose && (pos.dir === 'BUY' ? (c.low <= pos.sl) : (c.high >= pos.sl));
-                        if (tpHit && slHit) {
-                            // Бар с и TP, и SL → гледаме 1м кое е първо. Ако и на 1м
-                            // е една свещ (или няма данни) → песимистично SL.
-                            const r = await resolveAmbiguousExit(currentSymbol, c, pos, ivSec);
-                            exitPrice = r.exitPrice; reason = r.reason;
-                        } else if (tpHit) {
-                            exitPrice = pos.tp; reason = 'TP';
-                        } else if (slHit) {
-                            exitPrice = pos.sl; reason = 'SL';
-                        }
-                        // Процентно затваряне (вместо SL): P(обратна посока) [0..1] × плаващата
-                        // загуба >= лимит. P = шансът да стане обратното на позицията
-                        // (BUY → sellPct, SELL → buyPct). TP по цена остава както преди.
-                        if (exitPrice === null && P.pctClose) {
-                            const pr = prAvg || prScaled;
-                            if (pr) {
-                                const pOpp = (pos.dir === 'BUY' ? pr.sellPct : pr.buyPct) / 100;
-                                const floatPnl = (pos.dir === 'BUY' ? (c.close - pos.entry) : (pos.entry - c.close)) * pos.units * (pos.fx || 1);
+                        if (pos.rolled) {
+                            // Вече задържана след ниво: ако сигналът още иска същата позиция — продължаваме.
+                            if (sameReopen(pos, equity + pnlAtPrice(pos, c.close))) { stillOpen.push(pos); continue; }
+                            exitPrice = c.close; reason = 'Продължение';
+                        } else {
+                            // Кое ниво е засегнато в бара:
+                            // При „Процентно затваряне“ фиксираният SL не се ползва (заменя
+                            // се от процентното правило), но TP по цена продължава да работи.
+                            const tpHit = pos.dir === 'BUY' ? (c.high >= pos.tp) : (c.low <= pos.tp);
+                            const slHit = !P.pctClose && (pos.dir === 'BUY' ? (c.low <= pos.sl) : (c.high >= pos.sl));
+                            if (tpHit && slHit) {
+                                // Бар с и TP, и SL → гледаме 1м кое е първо. Ако и на 1м
+                                // е една свещ (или няма данни) → песимистично SL.
+                                const r = await resolveAmbiguousExit(currentSymbol, c, pos, ivSec);
+                                exitPrice = r.exitPrice; reason = r.reason;
+                            } else if (tpHit) {
+                                exitPrice = pos.tp; reason = 'TP';
+                            } else if (slHit) {
+                                exitPrice = pos.sl; reason = 'SL';
+                            }
+                            // Процентно затваряне (вместо SL): P(обратна посока) [0..1] × плаващата
+                            // загуба >= лимит. P = шансът да стане обратното на позицията
+                            // (BUY → sellPct, SELL → buyPct). TP по цена остава както преди.
+                            if (exitPrice === null && P.pctClose && prNow) {
+                                const pOpp = (pos.dir === 'BUY' ? prNow.sellPct : prNow.buyPct) / 100;
+                                const floatPnl = pnlAtPrice(pos, c.close);
                                 const loss = Math.max(0, -floatPnl);
                                 const slLoss = Math.abs(pos.entry - pos.sl) * pos.units * (pos.fx || 1);
                                 const limit = (P.pctCloseLimit > 0) ? P.pctCloseLimit : slLoss;
                                 if (pOpp * loss >= limit - 1e-9) { exitPrice = c.close; reason = 'Процентно'; }
                             }
+                            if (exitPrice === null && held >= (pos.hold > 0 ? pos.hold : P.holdBars)) { exitPrice = c.close; reason = 'Време'; }
+                            // Задържане при TP/Процентно, ако същата позиция пак би се отворила.
+                            if (P.pctClose && (reason === 'TP' || reason === 'Процентно')
+                                && sameReopen(pos, equity + pnlAtPrice(pos, exitPrice))) {
+                                pos.rolled = true;
+                                exitPrice = null; reason = null;
+                            }
                         }
-                        if (exitPrice === null && held >= (pos.hold > 0 ? pos.hold : P.holdBars)) { exitPrice = c.close; reason = 'Време'; }
                         if (exitPrice !== null) {
                             const pnl = (pos.dir === 'BUY'
                                 ? (exitPrice - pos.entry) * pos.units
