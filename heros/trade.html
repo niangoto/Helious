@@ -1368,11 +1368,18 @@
             const firstT = cs.length ? cs[0].time : null, lastT = cs.length ? cs[cs.length - 1].time : null;
             const xAt = (t) => {
                 const bt = t - (t % step);
+                // След последния зареден бар НЕ екстраполираме: при затворен пазар
+                // (уикенд) няма нови барове, а equity/вероятността продължават да
+                // идват. Иначе кривите излизат надясно в празното и се разминават
+                // със свещите. Залепяме ги за последния бар.
+                if (lastT != null && bt > lastT) {
+                    const xl = ts.timeToCoordinate(lastT);
+                    return xl == null ? null : xl;
+                }
                 let x0 = ts.timeToCoordinate(bt);
                 if (x0 != null) return x0 + ((t - bt) / step) * spacing;
                 if (!cs.length) return null;
                 // извън заредените свещи: екстраполираме от най-близката позната свещ
-                if (bt > lastT) { const xl = ts.timeToCoordinate(lastT); return xl == null ? null : xl + ((t - lastT) / step) * spacing; }
                 if (bt < firstT) { const xf = ts.timeToCoordinate(firstT); return xf == null ? null : xf - ((firstT - t) / step) * spacing; }
                 // пролука МЕЖДУ свещите (затворен пазар, уикенд, липсващ бар): слагаме момента
                 // веднага след предходната свещ, за да не изчезват точките
