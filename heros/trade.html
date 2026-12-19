@@ -1391,7 +1391,7 @@
                 const xp = ts.timeToCoordinate(cs[lo].time);
                 return xp == null ? null : xp + Math.min(1, Math.max(0, (t - cs[lo].time) / step)) * spacing;
             };
-            return { xAt, spacing, step, lastT };
+            return { xAt, spacing, step, lastT, cs };
         }
 
         function drawPnl() {
@@ -1408,9 +1408,14 @@
             const initial = (lastState.stats && lastState.stats.initial) || 1;
             if (series.length < 2) return;
             // Винаги по времевата ос на графиката (мести се и мащабира заедно със свещите).
-            const { xAt, step: ivStep, lastT } = makeXAt(w);
+            const { xAt, step: ivStep, lastT, cs: barCs } = makeXAt(w);
+            // Точки от затворен пазар (без бар) се пропускат — графиката не се променя и
+            // не се наглася към свещите отпреди затварянето.
+            const barSet = new Set(barCs.map(c => c.time));
+            const hasBar = pt => !barSet.size || barSet.has(pt.t - (pt.t % ivStep));
             let maxAbs = 0;
             for (const pt of series) {
+                if (!hasBar(pt)) continue;
                 // Мащабът е по цялата серия, но без точките без бар (уикенд) —
                 // иначе кривата „мърда“ вертикално, докато баровете стоят.
                 if (lastT != null && pt.t - (pt.t % ivStep) > lastT) continue;
@@ -1418,6 +1423,7 @@
             }   // по цялата серия — не скача при местене
             const pts = [];
             for (const pt of series) {
+                if (!hasBar(pt)) continue;
                 const x = xAt(pt.t);
                 if (x == null || x < -20 || x > w + 20) continue;
                 pts.push({ x, v: (pt.equity - initial) / initial * 100 });
